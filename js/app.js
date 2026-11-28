@@ -1,6 +1,6 @@
 /* Bet-R Play-R app: storage, state, rendering, input. */
 (function () {
-  const { PROGRESSIONS, GROUP_SIZES, run, stats, analyzeBusts, simulateDelays, recoveryOptions } = window.Engine;
+  const { PROGRESSIONS, GROUP_SIZES, opp, run, stats, analyzeBusts, simulateDelays, recoveryOptions } = window.Engine;
   const GAMES = window.Games;
   const KEY = 'betrplayr.v1';
   const DEFAULT_CFG = { n: 5, prog: 'double', unit: 1, payout: 1, waitBust: 0, waitWin: 1, waitBet: 0, recovery: 0, targetProfit: 0 };
@@ -614,12 +614,14 @@
     if (!urgentAlert && nx.phase === 'bet') {
       const rolling = Engine.analyzeRollingConfirmation ? Engine.analyzeRollingConfirmation(rows, nx, book().cfg) : null;
       if (rolling && rolling.hasClash && rolling.discreteMatchPct <= 20) {
+        const oppSide = opp(nx.side);
+        const oppLabel = g.sides[oppSide]?.label || oppSide;
         urgentAlert = {
           key: `clash:${rows.length}:${nx.step}:${rolling.discreteMatchPct}`,
           type: 'warning',
           badge: 'Pattern Clash',
           title: `Clash (${rolling.discreteMatchPct}%)`,
-          body: `Patterns project opposite (${opp(nx.side)}).`,
+          body: `Patterns project opposite (${escapeHTML(oppLabel)}).`,
           actionLabel: noBetArmed ? 'Bet Skipped' : 'Skip Bet',
           onAccept: () => {
             if (!noBetArmed) toggleNoBet();
@@ -781,12 +783,33 @@
 
     if (badgeEl) {
       badgeEl.className = `rolling-signal-badge ${rolling.signalType}`;
-      badgeEl.textContent = `${rolling.combinedPct ?? 0}%`;
+      if (!rolling.currentSide) {
+        badgeEl.textContent = '–';
+      } else {
+        badgeEl.textContent = rolling.tier === 'HIGH' ? `${rolling.combinedPct}% HIGH` : `${rolling.combinedPct ?? 0}%`;
+      }
+      badgeEl.title = rolling.message || '';
     }
 
     rollingEl.innerHTML = `<div class="rolling-chips">${rolling.horizons.map(h => {
-      const mark = h.status === 'confirm' ? '<span class="ok">✓</span>' : (h.status === 'opposite' ? '<span class="no">✗</span>' : '<span class="wait">–</span>');
-      return `<span class="rolling-chip">${h.length}${mark}</span>`;
+      const mark = h.status === 'confirm'
+        ? '<span class="ok">✓</span>'
+        : h.status === 'opposite'
+          ? '<span class="no">✗</span>'
+          : h.status === 'inactive'
+            ? '<span class="off">×</span>'
+            : '<span class="wait">–</span>';
+      const projLabel = h.projectedSide ? (g.sides[h.projectedSide]?.label || h.projectedSide) : '';
+      const tip = h.status === 'confirm'
+        ? `Roll ${h.length} (${h.rollsBack} back): active · matches ${projLabel}`
+        : h.status === 'opposite'
+          ? `Roll ${h.length} (${h.rollsBack} back): active · opposite (${projLabel})`
+          : h.status === 'inactive'
+            ? `Roll ${h.length} (${h.rollsBack} back): pattern broke on roll ${h.brokeAtRoll}`
+            : h.status === 'neutral'
+              ? `Roll ${h.length} (${h.rollsBack} back): active · waiting for bet`
+              : `Roll ${h.length}: need ${h.needed} more roll${h.needed === 1 ? '' : 's'}`;
+      return `<span class="rolling-chip" title="${escapeHTML(tip)}">${h.length}${mark}</span>`;
     }).join('')}</div>`;
   }
 

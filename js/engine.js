@@ -955,12 +955,14 @@
   }
 
   /**
-   * Rolling pattern tracker looking at the last 12, 11, 10, 9 rolls.
-   * Total (100%) = 50% equal share (12.5% per horizon) + 50% tiered:
-   * - Roll 12 = 20%
-   * - Roll 11 = 15%
-   * - Roll 10 = 10%
-   * - Roll 9 = 5%
+   * Rolling pattern tracker working backward through extended positions of the active group size `n`.
+   * For group size n (e.g. n = 6: 6 pattern rolls + roll 7 factor + roll 8 Bet 1, up to roll 12 Bet 5):
+   * - Checks earlier n-roll patterns starting (L - 1) rolls back for L = 2n down to n + 3
+   *   (for n = 6: rolls 12, 11, 10, 9 -> starting 11, 10, 9, 8 rolls back).
+   * - A horizon ONLY counts as a match if that earlier pattern is still ACTIVE (every prior bet roll
+   *   repeated the pattern without breaking) AND its projected bet on the upcoming roll matches currentSide.
+   * - Total (100%) = 50% equal share (50 / count per horizon; 12.5% each for n = 6)
+   *                + 50% tiered weight (for n = 6: 12 = 20%, 11 = 15%, 10 = 10%, 9 = 5%).
    */
   function analyzeRollingConfirmation(rows, currentNext, curCfg) {
     const sides = [];
@@ -971,104 +973,150 @@
       }
     }
 
-    const currentSide = currentNext?.side || (currentNext?.phase === 'factor' ? currentNext.ifA : null);
+    const n = Math.max(4, Number(curCfg?.n) || (currentNext?.pattern ? currentNext.pattern.length : 6));
     const currentPhase = currentNext?.phase || 'collect';
     const currentStep = currentNext?.step != null ? currentNext.step : 0;
+    const isBettingPhase = currentPhase === 'bet' || currentPhase === 'continue';
+    const currentSide = (isBettingPhase && currentNext?.side) ? currentNext.side : null;
 
-    // Weights configuration: current = 50%, 12 = 20%, 11 = 15%, 10 = 10%, 9 = 5%
-    const HORIZON_WEIGHTS = [
-      { len: 12, weight: 20 },
-      { len: 11, weight: 15 },
-      { len: 10, weight: 10 },
-      { len: 9, weight: 5 },
-    ];
+    const count = n - 2; // n=6 -> 4 horizons (12, 11, 10, 9)
+    const tierSum = (count * (count + 1)) / 2; // n=6 -> 10
+    const equalShare = 50 / count; // n=6 -> 12.5
+    const HORIZON_WEIGHTS = [];
+    for (let rank = count; rank >= 1; rank--) {
+      const len = n + 2 + rank; // n=6: 12, 11, 10, 9
+      const weight = Math.round(((50 * rank) / tierSum) * 100) / 100; // n=6: 20, 15, 10, 5
+      HORIZON_WEIGHTS.push({ len, priorNeeded: len - 1, priorBets: rank, weight, equalWeight: equalShare });
+    }
 
-    const horizons = HORIZON_WEIGHTS.map(({ len, weight }) => {
-      if (sides.length < len) {
+    const horizons = HORIZON_WEIGHTS.map(({ len, priorNeeded, priorBets, weight, equalWeight }) => {
+      if (sides.length < priorNeeded) {
         return {
           length: len,
+          rollsBack: priorNeeded,
           weight,
+          equalWeight,
           ready: false,
+          active: false,
+          brokeAtRoll: null,
           pattern: null,
           factor: null,
           projectedSide: null,
           repeatSide: null,
           matchesCurrent: null,
           status: 'collecting',
-          needed: len - sides.length,
+          needed: priorNeeded - sides.length,
         };
       }
-      const window = sides.slice(-len);
-      const pat = window.slice(0, len - 1);
-      const factor = window[len - 1];
-      // Core rule: "patterns should not repeat"
-      const repeatSide = (pat[1] === pat[0]) ? factor : opp(factor);
-      const projectedSide = opp(repeatSide);
-      const matchesCurrent = currentSide ? (projectedSide === currentSide) : null;
+      const window = sides.slice(-priorNeeded);
+      const pat = window.slice(0, n);
+      const factor = window[n];
+      let active = true;
+      let brokeAtRoll = null;
+      for (let s = 0; s < priorBets; s++) {
+        const actual = window[n + 1 + s];
+        const betSide = continuationSide(pat, factor, s);
+        if (actual === betSide) {
+          // Pattern broke (bet won) before reaching the current roll, so this pattern is no longer active.
+          active = false;
+          brokeAtRoll = n + 2 + s;
+          break;
+        }
+      }
+      const projectedSide = continuationSide(pat, factor, priorBets);
+      const repeatSide = opp(projectedSide);
+      const matchesCurrent = (active && currentSide) ? (projectedSide === currentSide) : null;
+      const status = !active
+        ? 'inactive'
+        : matchesCurrent === true
+          ? 'confirm'
+          : matchesCurrent === false
+            ? 'opposite'
+            : 'neutral';
       return {
         length: len,
+        rollsBack: priorNeeded,
         weight,
+        equalWeight,
         ready: true,
+        active,
+        brokeAtRoll,
         pattern: abstract(pat),
         rawPattern: pat.join(''),
         factor,
         repeatSide,
         projectedSide,
         matchesCurrent,
-        status: matchesCurrent === true ? 'confirm' : (matchesCurrent === false ? 'opposite' : 'neutral'),
+        status,
       };
     });
 
     const readyHorizons = horizons.filter(h => h.ready);
-    let weightedScore = 0;
+    let weightedRaw = 0;
     let matchCount = 0;
-    const totalSignals = HORIZON_WEIGHTS.length; // 4 horizons (12, 11, 10, 9)
+    let activeCount = 0;
+    const totalSignals = HORIZON_WEIGHTS.length;
     const currentActive = Boolean(currentSide);
 
-    // Weights 20/15/10/5 already sum to 50 = the tiered half of the total.
     const readyWeightSum = readyHorizons.reduce((s, h) => s + h.weight, 0);
     for (const h of readyHorizons) {
-      if (h.matchesCurrent === true) {
-        weightedScore += h.weight;
+      if (h.active) activeCount += 1;
+      if (h.active && h.matchesCurrent === true) {
+        weightedRaw += h.weight;
         matchCount += 1;
       }
     }
 
-    // Normalized weighted confirmation percentage (0 to 100%)
-    const normalizedWeighted = readyWeightSum > 0 ? Math.round((weightedScore / readyWeightSum) * 100) : 0;
-    // Discrete match percentage across the 4 horizons (0, 25, 50, 75, 100)
+    const round1 = (v) => Math.round(v * 10) / 10;
+    const weightedScore = round1(weightedRaw);
+    const normalizedWeighted = readyWeightSum > 0 ? Math.round((weightedRaw / readyWeightSum) * 100) : 0;
     const discreteMatchPct = Math.round((matchCount / totalSignals) * 100);
 
-    // First 50%: equal share per horizon (each 12.5% of the total)
-    const equalRollsPct = Math.round((matchCount / totalSignals) * 50);
-    // Second 50%: tiered weights (12=20, 11=15, 10=10, 9=5)
+    // First 50%: equal share per extended roll (12.5% each for n = 6)
+    const equalRaw = (matchCount / totalSignals) * 50;
+    const equalRollsPct = round1(equalRaw);
+    // Second 50%: tiered weights (20 / 15 / 10 / 5 for n = 6)
     const weightedHalfPct = weightedScore;
     // Combined total percentage out of 100
-    const combinedPct = Math.min(100, Math.round((matchCount / totalSignals) * 50 + weightedScore));
+    const combinedPct = Math.min(100, round1(equalRaw + weightedRaw));
 
-    const oppositeCount = readyHorizons.filter(h => h.matchesCurrent === false).length;
-    const hasClash = currentActive && readyHorizons.length >= 3 && (oppositeCount >= 3 || (oppositeCount >= 2 && currentStep >= 3));
+    const oppositeCount = readyHorizons.filter(h => h.status === 'opposite').length;
+    const hasClash = currentActive && oppositeCount >= Math.max(2, Math.ceil(totalSignals / 2));
 
     let signalType = 'neutral';
+    let tier = null;
     let message = '';
     if (!currentActive) {
       signalType = 'waiting';
-      message = 'Collecting rolls for projection.';
-    } else if (combinedPct >= 75) {
+      message = 'Waiting for active bet.';
+    } else if (hasClash) {
+      signalType = 'clash';
+      tier = 'CLASH';
+      message = `${combinedPct}% match: Active patterns project opposite (${opp(currentSide)}).`;
+    } else if (combinedPct >= 90) {
       signalType = 'strong_confirm';
-      message = `${combinedPct}% match: Strong support for ${currentSide}.`;
-    } else if (combinedPct >= 55) {
+      tier = 'HIGH';
+      message = `${combinedPct}% HIGH: All extended patterns active & matching ${currentSide}.`;
+    } else if (combinedPct >= 60) {
       signalType = 'moderate_confirm';
-      message = `${combinedPct}% match: Moderate support for ${currentSide}.`;
+      tier = 'MED-HIGH';
+      message = `${combinedPct}%: Strong active pattern depth for ${currentSide}.`;
     } else if (combinedPct >= 35) {
       signalType = 'split';
-      message = `${combinedPct}% match: Split signals (${opp(currentSide)}).`;
+      tier = 'MED';
+      message = `${combinedPct}%: Moderate active pattern depth for ${currentSide}.`;
+    } else if (combinedPct > 0) {
+      signalType = 'neutral';
+      tier = 'LOW';
+      message = `${combinedPct}%: Shallow active pattern depth for ${currentSide}.`;
     } else {
-      signalType = 'clash';
-      message = `${combinedPct}% match: Projects opposite (${opp(currentSide)}).`;
+      signalType = 'neutral';
+      tier = 'BASE';
+      message = `0%: No active extended pattern behind ${currentSide}.`;
     }
 
     return {
+      groupSize: n,
       currentSide,
       currentPhase,
       currentStep,
@@ -1079,10 +1127,12 @@
       combinedPct,
       weightedScore,
       matchCount,
+      activeCount,
       totalSignals,
       horizons,
       hasClash,
       signalType,
+      tier,
       message,
     };
   }

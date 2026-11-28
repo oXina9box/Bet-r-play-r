@@ -1389,4 +1389,5 @@ body[data-game] #rollingCard .rolling-signal-badge,
 .rolling-chip { flex: 1; display: flex; align-items: center; justify-content: center; gap: 3px; font-size: 13px; font-weight: 700; padding: 3px 0; background: var(--panel2); border-radius: var(--radius-sm); }
 .rolling-chip .ok { color: var(--win); }
 .rolling-chip .no { color: var(--loss); }
+.rolling-chip .off { color: var(--muted); opacity: .65; }
 .rolling-chip .wait { color: var(--muted); }
