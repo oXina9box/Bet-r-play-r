@@ -56,7 +56,7 @@ def main():
                 value = json.loads(encoded)
                 cell = document.Sheets.getByName(sheet).getCellRangeByName(address)
                 if value is None:
-                    cell.clearContents(1023)
+                    cell.clearContents(23)  # Values, dates, strings and formulas; preserve input formatting and validation.
                 elif isinstance(value, bool):
                     cell.setFormula('=TRUE()' if value else '=FALSE()')
                 elif isinstance(value, (int, float)):
@@ -78,16 +78,16 @@ def main():
                 return {'values': values, 'errors': errors}
 
             if (document.Sheets.hasByName('Test Options') and
-                    document.Sheets.getByName('Test Options').getCellRangeByName('Z1').getString() == 'BET_R_KICKOFF_NUMERIC_V2'):
+                    document.Sheets.getByName('Test Options').getCellRangeByName('Z1').getString() == 'BET_R_KICKOFF_GROUPS_V4'):
                 sheet = document.Sheets.getByName('Test Results')
                 cursor = sheet.createCursor()
                 cursor.gotoEndOfUsedArea(False)
-                output['Test Results'] = inspect(sheet, 0, 23, cursor.RangeAddress.EndRow,
+                output['Test Results'] = inspect(sheet, 0, 33, cursor.RangeAddress.EndRow,
                                                   cursor.RangeAddress.EndColumn)
                 options = document.Sheets.getByName('Test Options')
                 cursor = options.createCursor()
                 cursor.gotoEndOfUsedArea(False)
-                output['Test Options'] = inspect(options, 0, 2, cursor.RangeAddress.EndRow,
+                output['Test Options'] = inspect(options, 0, 5, cursor.RangeAddress.EndRow,
                                                  cursor.RangeAddress.EndColumn)
                 output['sheetNames'] = list(document.Sheets.getElementNames())
             elif document.Sheets.hasByName('Configurations'):
