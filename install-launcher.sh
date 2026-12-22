@@ -14,7 +14,7 @@ Description=Bet-R Play-R local data server
 
 [Service]
 WorkingDirectory=$DIR
-ExecStart=$NODE $DIR/server.js --port=47615
+ExecStart="$NODE" "$DIR/server.js" --port=47615
 Restart=on-failure
 RestartSec=2
 
@@ -28,7 +28,7 @@ Version=1.0
 Name=Bet-R Play-R
 GenericName=Betting Assistant
 Comment=Bet-R Play-R workbench for Sic Bo, Teen Patti, The Kickoff, and Baccarat
-Exec=$DIR/run.sh
+Exec="$DIR/run.sh"
 Icon=$HOME/.local/share/applications/icons/Bet-R Play-R.png
 Terminal=false
 Type=Application
@@ -39,6 +39,7 @@ Keywords=bet;betting;sicbo;teenpatti;kickoff;baccarat;casino;
 DESK
 chmod +x "$DIR/run.sh"
 systemctl --user daemon-reload
-systemctl --user enable betrplayr.service
+systemctl --user enable --now betrplayr.service
+systemctl --user restart betrplayr.service
 update-desktop-database "$HOME/.local/share/applications" 2>/dev/null || true
 echo "Installed. Server auto-starts at login; launch Bet-R Play-R from the app menu."

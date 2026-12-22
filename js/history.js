@@ -1,7 +1,7 @@
 /* Display the actual replayed sets, retaining the pattern size recorded at each factor. */
 (function (root) {
   const sameSession = (a, b) => a.s === b.s && a.sessionNo === b.sessionNo;
-  const effective = row => row.side === 'A' || row.side === 'B' || row.effSide === 'A' || row.effSide === 'B';
+  const effective = row => row.side === 'A' || row.side === 'B';
 
   function setGroup(rows, index) {
     const factor = rows[index];
@@ -10,7 +10,13 @@
     for (let i = index - 1; i >= 0 && sameSession(rows[i], factor) && patternIndices.length < size; i--) {
       if (effective(rows[i])) patternIndices.push(i);
     }
-    const sourceIndices = patternIndices.slice().reverse();
+    const firstIdx = patternIndices.length ? patternIndices[patternIndices.length - 1] : index;
+    const sourceIndices = [];
+    for (let i = firstIdx; i < index; i++) {
+      if (sameSession(rows[i], factor) && (effective(rows[i]) || rows[i].role === 'tie')) {
+        sourceIndices.push(i);
+      }
+    }
     const waitIndices = [];
     const betIndices = [];
     for (let i = index + 1; i < rows.length; i++) {
@@ -18,6 +24,10 @@
       if (!sameSession(row, factor) || row.setNo !== factor.setNo) break;
       if (row.role === 'factor-wait' || row.role === 'factor-break') waitIndices.push(i);
       else if (row.role === 'bet') betIndices.push(i);
+      else if (row.role === 'tie') {
+        if (row.bet) betIndices.push(i);
+        else waitIndices.push(i);
+      }
       else break;
       if (row.setEnd && !(row.setEnd === 'bust' && rows[i + 1]?.bet?.continuation && rows[i + 1].setNo === factor.setNo)) break;
     }
@@ -47,9 +57,9 @@
     for (let i = 0; i < rows.length;) {
       if (covered.has(i)) { i++; continue; }
       const start = i;
-      const kind = rows[i].role === 'cooldown' ? 'cooldown' : 'collect';
+      const kind = (rows[i].role === 'cooldown' || rows[i].inCooldown) ? 'cooldown' : 'collect';
       while (i < rows.length && !covered.has(i) && sameSession(rows[start], rows[i]) &&
-        (rows[i].role === 'cooldown' ? 'cooldown' : 'collect') === kind) i++;
+        ((rows[i].role === 'cooldown' || rows[i].inCooldown) ? 'cooldown' : 'collect') === kind) i++;
       const original = rows.slice(start, i);
       const cfg = { ...original[0].cfg };
       blocks.push({ index: start, group: {

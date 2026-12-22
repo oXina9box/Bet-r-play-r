@@ -29,8 +29,8 @@ test('Sic Bo delay breaks at the second position and is not a bust or a wager', 
   const cfg = { ...base, waitBet: 3 };
   const result = Engine.run(entries([...pattern, 'A', 'A', 'A'], cfg), cfg);
   assert.equal(result.rows.at(-1).role, 'factor-break');
-  assert.equal(result.next.phase, 'collect');
-  assert.equal(result.next.have, 0);
+  assert.equal(result.next.phase, 'factor');
+  assert.deepEqual(result.next.raw, ['A', 'B', 'A', 'A', 'A']);
   const stats = Engine.stats(result.rows);
   assert.equal(stats.sets, 0);
   assert.equal(stats.bust, 0);

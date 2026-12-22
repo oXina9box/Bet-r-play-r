@@ -559,5 +559,43 @@ function boot({ cache = null, get = async () => ({ ok: true, json: async () => f
   speechApp.element('audioFeedback').onchange?.({ target: { checked: true } });
   speechApp.key('1'); speechApp.key('2'); speechApp.key('3');
   assert.equal(JSON.parse(speechApp.stored.get('betrplayr.v1')).books['shuff:sicbo'].entries.length, 1);
+
+  // Ties/draws stay recorded in scoreboard spot without counting in collecting/group across games
+  for (const [game, keys] of [['kickoff', ['r', 't', 'b']], ['teenpatti', ['wa', 'wt', 'wb']], ['baccarat', ['wa', 'wt', 'wb']]]) {
+    const tieApp = boot({ cache: { ...fixture(), cur: { site: 'shuff', game } }, protocol: 'file:' });
+    await tick();
+    for (const k of keys) tieApp.clickKey(k);
+    assert.match(tieApp.element('next').innerHTML, /2 \/ 5/, `${game} draw not counted in group`);
+    assert.ok(!tieApp.element('strip').innerHTML.includes('→'), `${game} draw chip shown as draw only`);
+    assert.equal(JSON.parse(tieApp.stored.get('betrplayr.v1')).books[`shuff:${game}`].entries.length, 3);
+  }
+
+  // Switching games ends the previous game's active session and starts a fresh session on the selected game
+  const switchSyncs = [];
+  const switchApp = boot({
+    post: async (url, options) => {
+      if (url === '/session/end') {
+        switchSyncs.push(JSON.parse(options.body));
+        return { ok: true, json: async () => ({ file: 'live results/test.ods' }) };
+      }
+      return { ok: true };
+    },
+  });
+  await tick();
+  switchApp.key('1'); switchApp.key('2'); switchApp.key('3'); // 1 entry in sicbo Session #1
+  switchApp.pick('games', 'kickoff'); await tick();
+  let swState = JSON.parse(switchApp.stored.get('betrplayr.v1'));
+  assert.equal(swState.books['shuff:sicbo'].sessions.length, 2, 'leaving sicbo ends its active session');
+  assert.equal(swState.books['shuff:kickoff'].sessions.length, 1, 'fresh kickoff starts on Session #1');
+  assert.equal(switchSyncs.length, 1);
+  assert.equal(switchSyncs[0].game, 'sicbo');
+  switchApp.key('6'); switchApp.key('4'); // 1 entry in kickoff Session #1
+  switchApp.pick('games', 'sicbo'); await tick();
+  swState = JSON.parse(switchApp.stored.get('betrplayr.v1'));
+  assert.equal(swState.books['shuff:kickoff'].sessions.length, 2, 'leaving kickoff ends its active session');
+  assert.equal(swState.books['shuff:sicbo'].sessions.length, 2, 'empty sicbo session is not duplicated');
+  assert.equal(switchSyncs.length, 2);
+  assert.equal(switchSyncs[1].game, 'kickoff');
+  assert.match(switchApp.element('sessionInfo').textContent, /Session #2 · 0 rolls/);
   console.log('All app tests passed');
 })().catch((error) => { console.error(error); process.exitCode = 1; });

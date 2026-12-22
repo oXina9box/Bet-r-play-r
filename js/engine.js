@@ -159,20 +159,43 @@
       const r = Object.assign({}, e, { role: 'collect', bet: null, result: null, pnl: 0, setEnd: null }, e.nb ? { noBet: true } : {});
       rows.push(r);
 
-      // Tie: plays as whoever won last (for pattern/flow), but money-wise it's a push unless lossAll.
-      let side = e.side;
-      const push = side == null && !e.lossAll;
+      // Tie/Draw: recorded in its spot, never counted in pattern/group or copied from last winner.
+      const side = e.side;
       if (side == null) {
-        side = seq[seq.length - 1];
-        if (push) {
-          r.push = true;
-          r.effSide = side;
-          if (!side) { r.role = 'tie'; continue; } // no prior winner this session: ignore
-        } else {
-          r.effSide = side;
-          if (!side) { r.role = 'tie'; continue; }
+        const push = !e.lossAll;
+        r.role = 'tie';
+        if (push) r.push = true;
+        if (set) {
+          r.setNo = set.no;
+          if (set.delayLeft === 0) {
+            const bet = betFor(set, set.step);
+            if (e.manualAmount != null && Number.isFinite(e.manualAmount) && e.manualAmount >= 0) {
+              bet.amount = e.manualAmount;
+              bet.mult = Math.round((bet.amount / (set.cfg.unit || 1)) * 100) / 100;
+            }
+            r.bet = bet;
+            if (set.recovery) r.recovery = Object.assign({}, set.recovery);
+            if (push) {
+              r.result = 'push';
+              r.pnl = 0;
+              r.units = 0;
+            } else {
+              r.result = 'loss';
+              r.pnl = e.nb ? 0 : -bet.amount;
+              if (e.nb) r.noBet = true;
+              r.units = r.pnl / set.cfg.unit;
+              const isLadderProg = set.cfg.prog === 'fib_ladder' || set.cfg.prog === 'fib_climber';
+              if (!e.nb && isLadderProg && (set.cfg.fibBank || 0) > 0) {
+                sessionBankProfit += (r.pnl / set.cfg.unit);
+              }
+            }
+          }
+        } else if (cooldown > 0) {
+          r.inCooldown = true;
         }
+        continue;
       }
+      const push = false;
 
       if (!set && continuation) {
         const expected = betFor(continuation, continuation.step);
@@ -194,7 +217,7 @@
             r.setNo = set.no;
             r.pattern = abstract(set.pattern);
             r.pnl = 0;
-            seq.length = 0;
+            seq.push(side);
             set = null;
             recoveryState = null;
             ladderLevel = 0;
@@ -491,25 +514,22 @@
       const recMult = r.bet ? (r.bet.recMult || 1) : 1;
       let level = r.bet && r.bet.ladderLevel != null ? r.bet.ladderLevel : n - 2;
       if (r.result !== 'push') level = Math.min(FIB_SEQUENCE.length - 1, level + 1);
-      let previousSide = r.effSide || r.side;
       const extraSteps = [];
       for (let j = i + 1; j < rows.length && extraSteps.length < maxExtra; j++) {
         const sub = rows[j];
         if (!sameSession(r, sub)) break;
-        const push = sub.side == null && !sub.lossAll;
-        const side = sub.side == null ? previousSide : sub.side;
+        if (sub.side == null) continue; // Ties/draws are not counted as part of the group.
+        const side = sub.side;
         const step = (r.bet?.step ?? n - 2) + 1 + extraSteps.length;
         const betSide = continuationSide(pat, r.factor, step + (cfg.waitBet || 0));
-        const win = !push && !sub.lossAll && side === betSide;
-        const pushEnd = push && side === betSide;
+        const win = !sub.lossAll && side === betSide;
         const mult = progression.mult(progression.ladder ? level : step) * recMult;
         const amount = mult * unit;
         const noBet = !!(sub.nb || sub.noBet);
-        const pnl = push || noBet ? 0 : win ? amount * (cfg.payout == null ? 1 : cfg.payout) : -amount;
-        extraSteps.push({ step: step + 1, betSide, actualSide: sub.side, win, push, pushEnd, noBet, mult, amount, pnl });
-        previousSide = side;
-        if (win || pushEnd) break;
-        if (!push && progression.ladder) level = Math.min(FIB_SEQUENCE.length - 1, level + 1);
+        const pnl = noBet ? 0 : win ? amount * (cfg.payout == null ? 1 : cfg.payout) : -amount;
+        extraSteps.push({ step: step + 1, betSide, actualSide: sub.side, win, push: false, pushEnd: false, noBet, mult, amount, pnl });
+        if (win) break;
+        if (progression.ladder) level = Math.min(FIB_SEQUENCE.length - 1, level + 1);
       }
       const hit = extraSteps.find(s => s.win || s.pushEnd);
       busts.push({
@@ -601,7 +621,7 @@
       let rollsSince = 0;
       for (let i = rows.length - 1; i >= 0; i--) {
         const r = rows[i];
-        if (r.push || (r.o && r.o.tie) || (r.raw && r.raw[0] === r.raw[1])) break;
+        if (r.side == null || r.push || (r.o && r.o.tie) || (r.raw && r.raw[0] === r.raw[1])) break;
         rollsSince++;
       }
       const avgWait = 6;
@@ -703,8 +723,8 @@
     let streakLen = 0;
     for (let i = rows.length - 1; i >= 0; i--) {
       const r = rows[i];
-      const s = r.effSide || r.side;
-      if (!s || r.push) continue;
+      const s = r.side;
+      if (!s) continue;
       if (streakSide === null) {
         streakSide = s;
         streakLen = 1;
@@ -827,7 +847,7 @@
     if (!rows || rows.length === 0) return { formations: [], strongest: null, hasStrongFormation: false, count: 0 };
     const sides = [];
     for (const r of rows) {
-      const s = r.effSide || r.side;
+      const s = r.side;
       if (s === 'A' || s === 'B') {
         sides.push(s);
       }
@@ -967,7 +987,7 @@
   function analyzeRollingConfirmation(rows, currentNext, curCfg) {
     const sides = [];
     for (const r of rows || []) {
-      const s = r.effSide || r.side;
+      const s = r.side;
       if (s === 'A' || s === 'B') {
         sides.push(s);
       }

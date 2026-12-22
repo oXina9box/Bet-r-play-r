@@ -42,16 +42,21 @@ test('historical size comes from factor plan even when later entry settings chan
   assert.equal(group.bets.length, 2);
 });
 
-test('leading ties stay visible but effective ties enter the actual pattern', () => {
-  const rows = replay([null, null, 'A', null, 'B', 'A', null, null]);
+test('ties stay recorded in spot without counting toward pattern size or copying prior winner', () => {
+  const rows = replay([null, null, 'A', null, 'B', 'A', 'B', 'A', null, 'B']);
   const groups = History.groupRows(rows);
   assert.equal(groups[0].kind, 'collect');
   assert.deepEqual(groups[0].rows, rows.slice(0, 2));
   const group = groups[1];
-  assert.deepEqual(group.pattern, rows.slice(2, 6));
-  assert.equal(group.pattern[1].effSide, 'A');
-  assert.equal(group.factor, rows[6]);
-  assert.deepEqual(group.bets, [rows[7]]);
+  assert.equal(group.kind, 'set');
+  assert.equal(group.size, 4);
+  // Pattern lane retains the mid-pattern tie in its chronological spot alongside the 4 non-tie outcomes.
+  assert.deepEqual(group.pattern, rows.slice(2, 7));
+  assert.equal(group.pattern[1].role, 'tie');
+  assert.equal(group.pattern[1].effSide, undefined);
+  assert.equal(group.factor, rows[7]);
+  // Bet lane retains the mid-set tie in its chronological spot alongside the resolving bet.
+  assert.deepEqual(group.bets, rows.slice(8, 10));
 });
 
 test('delayed factor rows remain grouped with their original pattern and bets', () => {

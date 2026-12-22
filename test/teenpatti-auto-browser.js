@@ -5,8 +5,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 module.exports = async function checkTeenPattiAuto(page, file, waitFor) {
-  await page.locator('#games [data-v="teenpatti"]').click();
-  if (!await page.locator('#screenStart').isVisible()) await page.locator('#recorderToggle').click();
+  if (await page.locator('#optionsMenu').evaluate(m => m.matches(':popover-open'))) await page.locator('#optionsClose').click();
+  await page.locator('#games').selectOption('teenpatti');
+  if (!await page.locator('#screenStart').isVisible()) {
+    await page.locator('#settingsBtn').click();
+    await page.locator('#tabRecorder').click();
+  }
   const original = await page.evaluate(() => {
     window.teenOriginalFetch = window.fetch;
     window.teenOriginalDisplay = navigator.mediaDevices.getDisplayMedia;
@@ -102,7 +106,8 @@ module.exports = async function checkTeenPattiAuto(page, file, waitFor) {
     await page.locator('#screenTeenPhaseText').dispatchEvent('change');
     await page.locator('#screenStart').click();
     await page.waitForFunction(() => !document.querySelector('#screenStop').disabled);
-    await draw('#screenSelectArea', [0, 0, 2048, 1153]);
+    await page.locator('#screenDetails').evaluate(el => { el.open = true; });
+    await draw('#screenWholeTable', [0, 0, 2048, 1153]);
     await draw('#screenTeenResultSelect', [850, 360, 360, 95]);
     await draw('#screenTeenPhaseSelect', [50, 250, 700, 90]);
     await page.waitForTimeout(700);
@@ -181,23 +186,26 @@ module.exports = async function checkTeenPattiAuto(page, file, waitFor) {
 
     await page.evaluate(() => teenScene('phase'));
     await waitState('Waiting for the winner');
+    if (await page.locator('#optionsMenu').evaluate(m => m.matches(':popover-open'))) await page.locator('#optionsClose').click();
     await page.locator('#pad [data-key="r:2"]').click();
     const pending = await page.locator('#pending').innerHTML();
     await page.evaluate(() => teenScene('result', 'B'));
+    await page.locator('#settingsBtn').click();
+    await page.locator('#tabRecorder').click();
     await waitState('finish manual entry');
     assert.equal(await page.locator('#pending').innerHTML(), pending, 'automatic reading preserves partial manual entry');
     assert.equal(entries().length, before + winners.length);
     const sessionBefore = await page.locator('#sessionInfo').textContent();
-    await page.locator('#optionsToggle').click();
+    await page.locator('#tabSettings').click();
     await page.locator('#newSession').click();
     await page.keyboard.press('Escape');
     assert.equal(await page.locator('#sessionInfo').textContent(), sessionBefore, 'a new session cannot strand a verified pending hand');
-    await page.locator('#games [data-v="kickoff"]').click();
+    await page.locator('#games').selectOption('kickoff');
     assert.equal(await page.locator('body').getAttribute('data-game'), 'teenpatti', 'switching games cannot strand a verified pending hand');
     assert.equal(await page.locator('#pending').innerHTML(), pending);
-    if (await page.locator('#screenStart').isVisible()) await page.locator('#recorderToggle').click();
     await page.locator('#clear').click();
-    await page.locator('#recorderToggle').click();
+    await page.locator('#settingsBtn').click();
+    await page.locator('#tabRecorder').click();
     await waitFor(() => entries().length === before + winners.length + 1, 'verified hand did not retry after manual input cleared');
     const savedBeforeFailure = before + winners.length + 1;
 
@@ -217,9 +225,10 @@ module.exports = async function checkTeenPattiAuto(page, file, waitFor) {
 
     await page.evaluate(() => { teenDelayOCR = true; teenScene('phase'); });
     await page.waitForFunction(() => typeof window.teenReleaseOCR === 'function');
-    await page.locator('#optionsToggle').click();
+    if (!await page.locator('#optionsMenu').evaluate(m => m.matches(':popover-open'))) await page.locator('#settingsBtn').click();
+    await page.locator('#tabSettings').click();
     await page.locator('#newSession').click();
-    await page.keyboard.press('Escape');
+    await page.locator('#tabRecorder').click();
     await page.evaluate(() => teenReleaseOCR());
     await page.waitForTimeout(500);
     assert.equal(entries().length, savedBeforeFailure + 1, 'late OCR cannot add an old result to a new session');
@@ -238,7 +247,8 @@ module.exports = async function checkTeenPattiAuto(page, file, waitFor) {
     assert.equal(await page.locator('#screenTeenPhaseText').inputValue(), 'BETTING OPEN');
     assert.equal(entries().length, savedBeforeFailure + 1);
     const download = page.waitForEvent('download');
-    await page.locator('#optionsToggle').click();
+    await page.locator('#settingsBtn').click();
+    await page.locator('#tabSettings').click();
     await page.locator('#export').click();
     const chunks = [];
     for await (const chunk of await (await download).createReadStream()) chunks.push(chunk);

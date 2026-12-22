@@ -75,19 +75,36 @@ assert.strictEqual(w(['2h', 'Ah', '5h', 'Ad', '9h', 'Ks']), 'A'); // color > pai
 assert.strictEqual(w(['Kh', 'Kc', 'Kd', 'Ks', '2s', '3h']), 'B'); // pair kicker
 assert.strictEqual(w(['Kh', 'Kc', '9d', '9s', '2s', '2h']), null); // exact tie
 
-// Tie plays as last winner, pushes money, flow continues
+// Tie/draw is recorded in spot, never copied from last winner, never counted in pattern/group.
 const tpe = (list) => list.map((x) => { const raw = { w: x }; const o = TP.outcome(raw); return { raw, o, side: o.side, lossAll: false, cfg }; });
+r = E.run(tpe(['A', 'T', 'B']), { ...cfg, n: 6 });
+assert.strictEqual(r.next.phase, 'collect');
+assert.strictEqual(r.next.have, 2);
+assert.deepStrictEqual(r.next.raw, ['A', 'B']);
+assert.strictEqual(r.rows[1].role, 'tie');
+assert.strictEqual(r.rows[1].effSide, undefined);
+// R R R T B B -> pattern is R R R B B (5 non-ties)
+r = E.run(tpe(['A', 'A', 'A', 'T', 'B', 'B']), cfg);
+assert.strictEqual(r.next.phase, 'factor');
+assert.deepStrictEqual(r.next.raw, ['A', 'A', 'A', 'B', 'B']);
+// Tie during active bet: push ($0), step does not advance
 r = E.run(tpe(['A', 'A', 'B', 'A', 'B', 'A', 'T']), cfg);
+assert.strictEqual(r.rows[6].role, 'tie');
 assert.strictEqual(r.rows[6].result, 'push');
 assert.strictEqual(r.rows[6].pnl, 0);
-assert.strictEqual(r.next.step, 1); // Tie played as A, bet was B -> step advanced to bet 2
+assert.strictEqual(r.rows[6].effSide, undefined);
+assert.strictEqual(r.next.step, 0);
 
-// Baccarat flow in engine
+// Baccarat flow in engine: ties ignored by pattern/group
 const baccEntries = (list) => list.map((x) => { const raw = typeof x === 'string' ? { w: x } : { c: x }; const o = Baccarat.outcome(raw); return { raw, o, side: o.side, lossAll: false, cfg }; });
+const brCollect = E.run(baccEntries(['A', 'T', 'B']), { ...cfg, n: 6 });
+assert.strictEqual(brCollect.next.have, 2);
+assert.deepStrictEqual(brCollect.next.raw, ['A', 'B']);
 const br = E.run(baccEntries(['A', 'A', 'B', 'A', 'B', 'A', 'T']), cfg);
+assert.strictEqual(br.rows[6].role, 'tie');
 assert.strictEqual(br.rows[6].result, 'push');
 assert.strictEqual(br.rows[6].pnl, 0);
-assert.strictEqual(br.next.step, 1);
+assert.strictEqual(br.next.step, 0);
 
 // No Bet: flow continues but pnl = 0 and not counted in wagered
 const nbe = (list) => list.map((x, i) => {
@@ -174,7 +191,7 @@ const broken = E.run(entries([11, 14, 9, 14, 6, 13, 9, 14, 9, 14, 6], { ...cfg, 
 assert.equal(broken.rows[6].role, 'factor-break');
 assert.equal(broken.rows[6].pnl, 0);
 assert.equal(broken.rows[6].setEnd, 'delay-break');
-assert.equal(broken.rows[7].role, 'collect', 'a broken pattern clears state and starts collection fresh');
+assert.equal(broken.rows[7].role, 'factor', 'a delay break ends the set, not the rolling group');
 
 // A bust displays an optional next step; visible matching stake resumes the same run.
 const atBust = entries(bustSeq.slice(0, 10));
@@ -281,21 +298,21 @@ const rBankRes = E.run(entries(bankRolls, cfgBank), cfgBank);
 assert.ok(rBankRes.rows.some(r => r.bankReset === true), 'bank profit reset triggers at target');
 assert.strictEqual(rBankRes.next.ladder.level, 0);
 
-// Dragon Detection (Streak 4 -> skip, Streak 5 -> bet)
-const dragonRows4 = [{ effSide: 'A' }, { effSide: 'A' }, { effSide: 'A' }, { effSide: 'A' }];
+// Dragon Detection (Streak 4 -> skip, Streak 5 -> bet; ties skipped without breaking or counting)
+const dragonRows4 = [{ side: 'A' }, { side: 'A' }, { side: null }, { side: 'A' }, { side: 'A' }];
 const d4 = E.detectDragon(dragonRows4);
 assert.strictEqual(d4.length, 4);
 assert.strictEqual(d4.action, 'skip');
 assert.strictEqual(d4.side, 'A');
 assert.strictEqual(d4.antiSide, 'B');
 
-const dragonRows5 = [{ effSide: 'B' }, { effSide: 'B' }, { effSide: 'B' }, { effSide: 'B' }, { effSide: 'B' }];
+const dragonRows5 = [{ side: 'B' }, { side: 'B' }, { side: 'B' }, { side: 'B' }, { side: 'B' }];
 const d5 = E.detectDragon(dragonRows5);
 assert.strictEqual(d5.length, 5);
 assert.strictEqual(d5.action, 'bet');
 assert.strictEqual(d5.side, 'B');
 assert.strictEqual(d5.antiSide, 'A');
-assert.strictEqual(E.detectDragon([{ effSide: 'A' }, { effSide: 'A' }, { effSide: 'A' }]), null);
+assert.strictEqual(E.detectDragon([{ side: 'A' }, { side: 'A' }, { side: 'A' }]), null);
 
 // Triple Shield Recommendation
 const sbTripleRows = Array(36).fill(null).map(() => ({ raw: [1, 2, 4], lossAll: false }));
@@ -326,6 +343,36 @@ assert.strictEqual(Kickoff.outcome({ w: 'A' }).side, 'A');
 assert.strictEqual(Kickoff.outcome({ w: 'B' }).side, 'B');
 assert.strictEqual(Kickoff.outcome({ w: 'T' }).side, null);
 
+for (const game of [TP, Baccarat, Kickoff, SicBo]) {
+  const settings = { ...cfg, n: 6, waitBet: 1 };
+  const hands = [...'BBBBAABAAB'].map(w => {
+    const raw = game === SicBo ? DICE[w === 'A' ? 11 : 6] : { w };
+    return { raw, ...game.outcome(raw), cfg: settings };
+  });
+  const replay = count => E.run(hands.slice(0, count), settings);
+  assert.strictEqual(replay(0).next.have, 0);
+  assert.strictEqual(replay(5).next.have, 5);
+  assert.strictEqual(replay(6).next.phase, 'factor');
+  assert.deepStrictEqual(replay(8).next.raw, [...'BBAABA']);
+  const ten = replay(10);
+  assert.deepStrictEqual(ten.rows.slice(6).map(row => row.role), ['factor', 'factor-break', 'factor', 'factor-break']);
+  assert.strictEqual(ten.next.phase, 'factor');
+  assert.deepStrictEqual(ten.next.raw, [...'AABAAB']);
+  assert.strictEqual(E.stats(ten.rows).wagered, 0);
+}
+
+// Kickoff tie/draw ignored in groups (R, T, B -> 2/6 R B) while losing wager on active bet
+const koCollect = E.run(['A', 'T', 'B'].map(w => { const o = Kickoff.outcome({ w }); return { raw: { w }, o, side: o.side, lossAll: o.lossAll }; }), { ...cfg, n: 6 });
+assert.strictEqual(koCollect.next.phase, 'collect');
+assert.strictEqual(koCollect.next.have, 2);
+assert.deepStrictEqual(koCollect.next.raw, ['A', 'B']);
+assert.strictEqual(koCollect.rows[1].role, 'tie');
+const koBetDraw = E.run(['A', 'A', 'B', 'A', 'B', 'A', 'T'].map(w => { const o = Kickoff.outcome({ w }); return { raw: { w }, o, side: o.side, lossAll: o.lossAll, cfg }; }), cfg);
+assert.strictEqual(koBetDraw.rows[6].role, 'tie');
+assert.strictEqual(koBetDraw.rows[6].result, 'loss');
+assert.strictEqual(koBetDraw.rows[6].pnl, -1);
+assert.strictEqual(koBetDraw.next.step, 0);
+
 // Kickoff 30-round session test from user image
 const kickoffRounds = [
   [3, 5], [1, 5], [4, 6], [2, 2], [5, 5], [5, 2], [5, 6], [4, 4], [4, 4], [5, 6],
@@ -339,8 +386,8 @@ const koEntries = kickoffRounds.map(d => {
 const koRes = E.run(koEntries, { n: 5, prog: 'double', unit: 1, payout: 1, waitBust: 0, recovery: 0 });
 const koStats = E.stats(koRes.rows);
 assert.strictEqual(koStats.sets, 8);
-assert.strictEqual(koStats.won, 7);
-assert.strictEqual(koStats.bust, 1);
+assert.strictEqual(koStats.won, 8);
+assert.strictEqual(koStats.bust, 0);
 assert.strictEqual(koStats.ties, 7);
 
 // ---------- 4. Special Probability & Overdue Alert Tests ----------
@@ -550,12 +597,13 @@ const regressions = [
       assert.deepStrictEqual(a.pendingByExtra, [1, 1, 1, 1]);
     }
   }],
-  ['extension ties advance flow and skipped bets carry no money', () => {
+  ['extension skips ties and skipped bets carry no money', () => {
     const rows = E.run(entries(bustSeq.slice(0, 10)), cfg).rows;
-    // Bet 5 wants B, last outcome is B: push ends continuation with zero profit.
+    // Tie after bust is not counted as an extension step; horizon stays pending.
     const pushed = E.analyzeBusts([...rows, { side: null }]);
     assert.deepStrictEqual(pushed.pnlImpact, [0, 0, 0, 0]);
-    assert.deepStrictEqual(pushed.evaluatedByExtra, [1, 1, 1, 1]);
+    assert.deepStrictEqual(pushed.evaluatedByExtra, [0, 0, 0, 0]);
+    assert.deepStrictEqual(pushed.pendingByExtra, [1, 1, 1, 1]);
     const skipped = E.analyzeBusts([...rows, { side: 'B', nb: true }]);
     assert.deepStrictEqual(skipped.pnlImpact, [0, 0, 0, 0]);
     assert.strictEqual(skipped.resolvedCount, 1);

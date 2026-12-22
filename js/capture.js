@@ -71,7 +71,7 @@
         }
         if (entries.some(e => e.screen?.round === o.round)) { candidate = null; return { status: 'duplicate', message: `Round ${o.round} already recorded` }; }
         const cards = o.raw?.c;
-        const winnerOnly = game.id === 'teenpatti' && o.source === 'winner';
+        const winnerOnly = (game.id === 'teenpatti' || game.id === 'baccarat') && o.source === 'winner';
         if (winnerOnly && (!o.raw || Object.keys(o.raw).length !== 1 || !['A', 'B', 'T'].includes(o.raw.w))) return review('Winner unclear; nothing recorded');
         if (game.id === 'teenpatti' && !winnerOnly && (Array.isArray(o.raw) || o.raw?.w !== undefined || o.raw?.order !== undefined ||
           !Array.isArray(cards) || cards.length !== 6 || new Set(cards).size !== 6 ||

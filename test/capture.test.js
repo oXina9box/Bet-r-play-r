@@ -104,3 +104,9 @@ for (const raw of [{ w: 'X' }, { w: 'B', c: hand.raw.c }, { w: 'b' }]) {
 }
 assert.equal(winnerTracker.read({ ...winner, source: 'cards' }, { game: teenpatti, entries: [], now: 500 }).status, 'review');
 assert.equal(winnerTracker.read({ ...winner, result: { side: 'A' } }, { game: teenpatti, entries: [], now: 600 }).status, 'review');
+
+const baccarat = require('../js/games/baccarat.js');
+const baccaratTracker = createTracker();
+const baccaratWinner = { ...winner, round: '1881576999', resultText: 'BANKER' };
+assert.equal(baccaratTracker.read(baccaratWinner, { game: baccarat, entries: [], now: 1000 }).status, 'pending');
+assert.equal(baccaratTracker.read(baccaratWinner, { game: baccarat, entries: [], now: 1200 }).status, 'ready');

@@ -141,7 +141,16 @@ function darkRegion(values) {
   });
   return { width, height, data };
 }
-for (let n = 1; n <= 6; n++) assert.equal(Vision.readDieRegion(darkRegion([n])).value, n, 'locate die ' + n);
+for (let n = 1; n <= 6; n++) {
+  assert.equal(Vision.readDieRegion(darkRegion([n])).value, n, 'locate die ' + n);
+  const dimmed = darkRegion([n]);
+  for (let i = 0; i < dimmed.data.length; i += 4) {
+    dimmed.data[i] = Math.round(dimmed.data[i] * 0.75);
+    dimmed.data[i + 1] = Math.round(dimmed.data[i + 1] * 0.75);
+    dimmed.data[i + 2] = Math.round(dimmed.data[i + 2] * 0.75);
+  }
+  assert.equal(Vision.readDieRegion(dimmed).value, n, 'locate unfocused dimmed die ' + n);
+}
 assert.equal(Vision.readDieRegion(darkRegion([])), null);
 assert.equal(Vision.readDieRegion(darkRegion([4, 6])), null, 'two dice in one region ambiguous');
 const secondaryFace = darkRegion([4]);

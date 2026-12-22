@@ -25,9 +25,15 @@ is_running() {
   done
 }
 
+is_listening() { curl -fsS --max-time 1 "${URL}ping" >/dev/null 2>&1; }
+
 wait_up() { local i; for i in {1..40}; do is_running && return 0; sleep 0.1; done; return 1; }
 
-if ! is_running; then
+if ! is_running && is_listening; then
+  PORT=47616
+  URL="http://127.0.0.1:$PORT/"
+fi
+if ! is_running && [[ "$PORT" == "47615" ]]; then
   systemctl --user start betrplayr.service >/dev/null 2>&1 && wait_up
 fi
 if ! is_running; then
@@ -42,5 +48,8 @@ if ! is_running; then
   exit 1
 fi
 
-if command -v chromium >/dev/null; then exec chromium --app="$URL" --window-size=1400,1000 --ozone-platform-hint=auto "$@"
+if command -v chromium >/dev/null; then
+  exec chromium --app="$URL" --window-size=1400,1000 --ozone-platform-hint=auto \
+    --disable-background-timer-throttling --disable-backgrounding-occluded-windows \
+    --disable-renderer-backgrounding --disable-features=CalculateNativeWinOcclusion "$@"
 else exec xdg-open "$URL"; fi

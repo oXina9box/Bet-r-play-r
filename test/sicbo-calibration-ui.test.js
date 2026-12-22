@@ -32,7 +32,8 @@ test('Sic Bo calibrates a history section and its three explicit rolls', async (
     page.on('pageerror', error => errors.push(error.message));
     await page.goto(`http://127.0.0.1:${server.address().port}`);
     await page.waitForFunction(() => document.querySelector('#screenStart')?.disabled === false);
-    await page.locator('#recorderToggle').click();
+    await page.locator('#settingsBtn').click();
+    await page.locator('#tabRecorder').click();
     assert.equal(await page.locator('#screenHistorySelect').isVisible(), true, 'history can be selected directly');
     assert.equal(await page.locator('#screenHistorySelect').getAttribute('data-screen-region'), 'history');
     assert.equal(await page.locator('#screenHistoryPreview').isVisible(), true, 'history crop is visible');
@@ -75,11 +76,12 @@ test('Sic Bo calibrates a history section and its three explicit rolls', async (
     }
     await page.setViewportSize({ width: 650, height: 900 });
     await page.screenshot({ path: '/tmp/betr-sicbo-calibration-ui.png' });
-    await page.locator('#recorderToggle').click();
+    await page.locator('#optionsClose').click();
     await page.keyboard.press('2');
     assert.equal(await page.locator('#pending .slot.filled').count(), 1, 'manual dice remain available');
-    await page.locator('#games [data-v="kickoff"]').click();
-    await page.locator('#recorderToggle').click();
+    await page.locator('#games').selectOption('kickoff');
+    await page.locator('#settingsBtn').click();
+    await page.locator('#tabRecorder').click();
     assert.equal(await page.locator('#screenSicBoCalibration').isVisible(), false,
       'Sic Bo calibration does not appear for other games');
     assert.deepEqual(errors, []);

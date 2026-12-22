@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="theme-color" content="#0e1116" />
   <title>Bet-R Play-R</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml" />
   <link rel="stylesheet" href="tokens.css" />
   <link rel="stylesheet" href="styles.css" />
 </head>
@@ -106,13 +107,12 @@
     </div>
   </section>
 
-  <dialog id="screenAreaDialog" class="watch-dialog" aria-labelledby="screenAreaTitle" aria-describedby="screenAreaHint">
-    <div class="options-head"><h2 id="screenAreaTitle">Draw watch area</h2><button id="screenAreaUseSaved" hidden>Use saved calibration</button><button id="screenAreaCancel" autofocus>Cancel</button></div>
-    <p id="screenAreaHint">Drag around the game video.</p>
-    <canvas id="screenAreaPreview" width="640" height="1" aria-label="Drag a rectangle around the game video"></canvas>
-  </dialog>
-
   <div id="optionsMenu" class="options-panel giant-popup" popover="auto" role="dialog" aria-labelledby="optionsTitle">
+    <dialog id="screenAreaDialog" class="watch-dialog" aria-labelledby="screenAreaTitle" aria-describedby="screenAreaHint">
+      <div class="options-head"><h2 id="screenAreaTitle">Draw watch area</h2><button id="screenAreaUseSaved" hidden>Use saved calibration</button><button id="screenAreaCancel" autofocus>Cancel</button></div>
+      <p id="screenAreaHint">Drag around the game video.</p>
+      <canvas id="screenAreaPreview" width="640" height="1" aria-label="Drag a rectangle around the game video"></canvas>
+    </dialog>
     <div class="options-head">
       <div class="popup-tabs seg" role="tablist">
         <button id="tabSettings" class="on" type="button" role="tab" aria-selected="true">Settings &amp; Data</button>
@@ -158,7 +158,7 @@
         <details id="recorderMenu" class="recorder-menu" open><summary style="display:none"></summary>
           <div class="recorder-panel"><div class="card screen-card">
             <div class="screen-actions"><b>Visual recorder</b><button id="screenStart">Share screen</button><button id="screenSyncStart" hidden disabled>Start synced</button><button id="screenStop" disabled>Stop</button><button id="screenSelectArea">Draw watch area</button></div>
-            <div id="screenStatus" class="muted small" role="status" aria-live="polite">Share the casino window or tab.</div>
+            <div id="screenStatus" class="muted small" role="status" aria-live="polite">Share Entire Screen (or a Chromium tab).</div>
             <section id="screenSicBoCalibration" class="reader-calibration" aria-label="Sic Bo reading areas">
               <details id="screenSourceDetails" open>
                 <summary>Shared screen</summary>
@@ -199,7 +199,7 @@
               <label for="screenTeenSource">Read</label>
               <select id="screenTeenSource"><option value="cards">Six cards: calculate winner</option><option value="winner">Winner only (fast)</option></select>
               <button id="screenTeenConfirm" disabled>Use saved reading areas</button>
-              <p class="muted small">Select the purple or gold winner banner, including its background, and text shown before a new hand. Enter that text exactly. Recording waits for that signal before accepting a winner.</p>
+              <p class="muted small">Watch winner reads the purple or gold banner alone. Include its background. The current banner is ignored until it clears.</p>
               <label for="screenTeenPhaseText">Text shown before the deal</label>
               <input id="screenTeenPhaseText" type="text" maxlength="80" autocomplete="off" placeholder="Exact text visible on your table" />
               <div class="teen-crops">
@@ -215,11 +215,12 @@
                 </div>
               </div>
               <output id="screenTeenState" role="status" aria-live="polite">Share the table and select its reading areas.</output>
-              <p class="muted small">Compare A’s left three cards with B’s right three; verify against the banner. Winner-only skips cards. Live recording requires consistent pre-deal text.</p>
+              <p class="muted small">For pre-deal verification, select both areas and enter the exact text. Six-card mode also checks the hand against the winner.</p>
             </section>
             <details id="screenDetails">
               <summary>Preview &amp; adjust</summary>
-              <p class="muted small">Draw around the game video to choose what to watch. Area saved per casino/game. Recorded rounds use your PC date and time.</p>
+              <button id="screenWholeTable" hidden>Draw whole table</button>
+              <p class="muted small">Whole-table areas are saved per casino/game. Watch winner uses only the selected banner for this share.</p>
               <div class="screen-actions"><label class="ghost btn">Test screenshot<input id="screenImage" type="file" accept="image/png,image/jpeg,image/webp" hidden /></label><button id="screenSave" disabled>Record reviewed screenshot</button><button id="screenDefaults">Reset regions</button></div>
               <details><summary>Advanced reading regions</summary><label for="screenField">Adjust region</label> <select id="screenField"></select><p class="muted small">Optional: adjust a card, dice, result or wager region by dragging on the preview. Wager regions must show your actual stake with currency.</p></details>
               <canvas id="screenPreview" width="640" height="1" aria-label="Captured screen; drag to adjust selected region"></canvas>

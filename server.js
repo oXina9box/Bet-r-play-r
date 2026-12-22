@@ -12,6 +12,8 @@ const ASSETS = {
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
   '/tokens.css': ['tokens.css', 'text/css; charset=utf-8'],
   '/styles.css': ['styles.css', 'text/css; charset=utf-8'],
+  '/icon.svg': ['icon.svg', 'image/svg+xml'],
+  '/favicon.ico': ['icon.png', 'image/png'],
   ...Object.fromEntries(['data', 'app', 'history', 'engine', 'voice', 'vision', 'capture', 'sicbo-regions', 'sicbo-consensus', 'sicbo-recovery', 'screen', 'games/sicbo', 'games/teenpatti', 'games/baccarat', 'games/kickoff']
     .map(name => [`/js/${name}.js`, [`js/${name}.js`, 'text/javascript; charset=utf-8']])),
 };

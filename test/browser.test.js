@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const stage = process.argv.find(arg => ['--ui', '--sicbo-ui', '--sicbo-reader', '--sicbo-history', '--sicbo-recovery', '--watch', '--split', '--sicbo', '--teenpatti', '--teenpatti-auto', '--kickoff'].includes(arg))?.slice(2);
+const stage = process.argv.find(arg => ['--ui', '--sicbo-ui', '--sicbo-reader', '--sicbo-history', '--sicbo-recovery', '--watch', '--split', '--sicbo', '--teenpatti', '--teenpatti-auto', '--live-winners', '--kickoff'].includes(arg))?.slice(2);
 
 function playwright() {
   for (const name of [process.env.PLAYWRIGHT_PATH, 'playwright', 'playwright-core'].filter(Boolean)) {
@@ -45,13 +45,17 @@ async function waitFor(check, message) {
 
 async function openOptions(page) {
   if (!await page.locator('#optionsMenu').evaluate(menu => menu.matches(':popover-open'))) {
-    await page.locator('#optionsToggle').click();
+    await page.locator('#settingsBtn').click();
   }
+  await page.locator('#tabSettings').click();
   assert.equal(await page.locator('#optionsMenu').isVisible(), true);
 }
 
 async function openRecorder(page) {
-  if (!await page.locator('#screenStart').isVisible()) await page.locator('#recorderToggle').click();
+  if (!await page.locator('#optionsMenu').evaluate(menu => menu.matches(':popover-open'))) {
+    await page.locator('#settingsBtn').click();
+  }
+  await page.locator('#tabRecorder').click();
   assert.equal(await page.locator('#screenStart').isVisible(), true);
 }
 
@@ -285,8 +289,8 @@ async function main() {
       await openRecorder(page);
       assert.match(await page.locator('#saveStatus').textContent(), /Saved to file/);
       assert.equal(await page.locator('#screenStop').isDisabled(), true);
-      await page.locator('#recorderToggle').click();
-      if (!await page.locator('#games [data-v="sicbo"]').evaluate(button => button.classList.contains('on'))) await page.locator('#games [data-v="sicbo"]').click();
+      await page.locator('#optionsClose').click();
+      if (await page.locator('#games').inputValue() !== 'sicbo') await page.locator('#games').selectOption('sicbo');
       await page.locator('#pad [data-key="1"]').click();
       assert.equal(await page.locator('#pending .slot.filled').count(), 1);
       await openOptions(page);
@@ -306,11 +310,13 @@ async function main() {
       await page.locator('#screenStart').click();
       assert.equal(await page.evaluate(() => window.captureRequested), true, 'Start invokes browser screen sharing');
       await page.waitForFunction(() => document.querySelector('#screenStatus').textContent.includes('Test canceled screen selection'));
-      await page.locator('#screenImage').setInputFiles(path.join(__dirname, 'fixtures/sicbo-screen.png'));
+      await page.locator('#games').selectOption('kickoff');
+      await openRecorder(page);
+      await page.locator('#screenImage').setInputFiles(path.join(__dirname, 'fixtures/kickoff-screen.png'));
       await waitFor(async () => /Screenshot:|already recorded/.test(await page.locator('#screenStatus').textContent()), 'running app screenshot OCR failed');
-      assert.match(await page.locator('#screenStatus').textContent(), /BIG\s*16|already recorded/);
+      assert.match(await page.locator('#screenStatus').textContent(), /RED|already recorded/);
       await page.locator('#screenDetails').evaluate(el => { el.open = false; });
-      await page.locator('#recorderMenu').evaluate(el => { el.open = false; });
+      await page.locator('#optionsClose').click();
       await page.screenshot({ path: '/tmp/betr-running-app.png' });
       assert.deepEqual(errors, [], 'running app initializes without JavaScript errors');
       console.log('Running app startup, number entry, Start, screenshot OCR and Options passed (read-only)');
@@ -356,6 +362,12 @@ async function main() {
     releaseRead();
     await page.waitForFunction(() => document.querySelector('#site option') && !document.querySelector('main').inert);
     await page.waitForFunction(() => document.querySelector('#sessionInfo').textContent.includes('0 rolls'));
+    if (stage === 'live-winners') {
+      await require('./live-winners')(page, file, waitFor, openRecorder);
+      assert.deepEqual(errors, []);
+      return;
+    }
+    if (!['teenpatti-auto', 'sicbo-history', 'sicbo-recovery', 'sicbo-reader', 'watch', 'split'].includes(stage)) {
     await checkOptionsUI(page);
     if (stage === 'ui') await checkPanelLayouts(page);
     if (!stage || ['ui', 'sicbo-ui', 'sicbo'].includes(stage)) {
@@ -456,6 +468,7 @@ async function main() {
     await fresh.goto('file://' + path.resolve(__dirname, '../index.html'));
     await fresh.waitForFunction(() => document.querySelector('#saveStatus').textContent.includes('Browser only'));
     assert.match(await fresh.locator('#sessionInfo').innerText(), /Session #1/);
+    }
     if (stage === 'ui') {
       assert.deepEqual(errors, []);
       console.log('All UI browser tests passed');

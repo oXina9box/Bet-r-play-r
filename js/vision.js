@@ -62,8 +62,8 @@
     if (!validImage(image)) return false;
     let gold = 0, purple = 0, white = 0;
     for (let i = 0; i < image.data.length; i += 4) {
-      const [r, g, b, a] = image.data.slice(i, i + 4);
-      if (a < 128) continue;
+      if (image.data[i + 3] < 128) continue;
+      const r = image.data[i], g = image.data[i + 1], b = image.data[i + 2];
       if (r > 100 && g > 85 && r > g * 1.12 && g > b * 1.25) gold++;
       if (r > 100 && b > 100 && r > g * 1.35 && b > g * 1.35) purple++;
       if (Math.min(r, g, b) > 200 && Math.max(r, g, b) - Math.min(r, g, b) < 45) white++;
@@ -92,6 +92,23 @@
       found.push({ pixels, area: pixels.length, x: sx / pixels.length, y: sy / pixels.length, minX, maxX, minY, maxY });
     }
     return found;
+  }
+
+  // Keep permanent player labels outside OCR when the selection includes the felt.
+  function teenBannerRect(image) {
+    const { width, height } = image;
+    const bands = components(image, (r, g, b) => r > 100 && (
+      (b > 100 && r > g * 1.35 && b > g * 1.35) ||
+      (g > 85 && r > g * .96 && g > b * 1.45 && r > b * 1.6)));
+    let best = null, largest = 0;
+    for (const band of bands) {
+      const w = band.maxX - band.minX + 1, h = band.maxY - band.minY + 1;
+      if (h < 6 || w < 2 * h || band.area < w * h * .25 || band.area <= largest) continue;
+      const x = Math.max(0, band.minX - h), y = Math.max(0, band.minY - 2);
+      best = [x, y, Math.min(width, band.maxX + 1 + h) - x, Math.min(height, band.maxY + 3) - y];
+      largest = band.area;
+    }
+    return best;
   }
 
   const PIPS = [
@@ -148,8 +165,29 @@
     return { value: dots.length, confidence: Math.round(100 * Math.max(0, 1 - fit.error - offset)) };
   }
 
+  // Mango WM renders unfocused windows at 0.92 opacity; restore dimmed crops only on fallback.
+  function undim(image) {
+    let peak = 0;
+    for (let i = 0; i < image.data.length; i += 4) {
+      const m = Math.max(image.data[i], image.data[i + 1], image.data[i + 2]);
+      if (m > peak) peak = m;
+    }
+    if (peak < 150 || peak > 242) return null;
+    const data = new Uint8ClampedArray(image.data.length);
+    for (let i = 0; i < image.data.length; i += 4) {
+      data[i] = Math.min(255, Math.round(image.data[i] / 0.92));
+      data[i + 1] = Math.min(255, Math.round(image.data[i + 1] / 0.92));
+      data[i + 2] = Math.min(255, Math.round(image.data[i + 2] / 0.92));
+      data[i + 3] = image.data[i + 3];
+    }
+    return { width: image.width, height: image.height, data };
+  }
+
   function readDie(image) {
-    return readDieAt(image, 175) || readDieAt(image, 195);
+    const direct = readDieAt(image, 175) || readDieAt(image, 195);
+    if (direct) return direct;
+    const boosted = validImage(image) && undim(image);
+    return boosted ? readDieAt(boosted, 175) || readDieAt(boosted, 195) : null;
   }
 
   function cropImage(image, box) {
@@ -190,9 +228,15 @@
   // Bright extra faces, multiple clusters, and irregular shapes remain unknown.
   function readDieRegion(image) {
     if (!validImage(image)) return null;
-    const first = locateDieAt(image, 175);
-    if (first === false) return null;
-    return first || locateDieAt(image, 195) || null;
+    const scan = target => {
+      const first = locateDieAt(target, 175);
+      if (first === false) return null;
+      return first || locateDieAt(target, 195) || null;
+    };
+    const direct = scan(image);
+    if (direct) return direct;
+    const boosted = undim(image);
+    return boosted ? scan(boosted) : null;
   }
 
   function locateDieAt(image, threshold) {
@@ -238,7 +282,11 @@
       // The overlaid timer has a brown center and white numerals; its neon ring
       // is UI evidence, not a red physical die face.
       if (components(crop, (r, g, b) => g >= 170 && g > r * 1.3 && g > b * 1.6).reduce((sum, part) => sum + part.area, 0) > box.width * box.height * .03) return null;
-      const readings = [175, 195].map(threshold => readDieAt(crop, threshold)).filter(Boolean);
+      let readings = [175, 195].map(threshold => readDieAt(crop, threshold)).filter(Boolean);
+      if (!readings.length) {
+        const boosted = undim(crop);
+        if (boosted) readings = [175, 195].map(threshold => readDieAt(boosted, threshold)).filter(Boolean);
+      }
       if (!readings.length && !components(crop, (r, g, b) => Math.min(r, g, b) >= 175 && Math.max(r, g, b) - Math.min(r, g, b) < 80)
         .some(p => {
           const w = p.maxX - p.minX + 1, h = p.maxY - p.minY + 1, fill = p.area / (w * h);
@@ -321,7 +369,7 @@
     return { suit, masks: [glyphMask(image, component), fontMask] };
   });
 
-  function readSuit(image) {
+  function readSuitAt(image) {
     if (!validImage(image)) return null;
     const marks = components(image, (r, g, b) => Math.max(r, g, b) < 130 || (r > 110 && r > g * 1.5 && r > b * 1.4))
       .filter((c) => c.area >= 6 && !((c.minY === 0 || c.maxY === image.height - 1) && c.maxY - c.minY + 1 <= Math.max(4, image.height * 0.12) && c.maxX - c.minX + 1 >= image.width * 0.75)).sort((a, b) => b.area - a.area);
@@ -351,7 +399,14 @@
     return { suit: scores[0].suit, confidence: Math.round(scores[0].score * 100) };
   }
 
-  const ScreenVision = { parseResult, parseRound, parseSicBoHistory, parseMoney, teenBadge, readDie, readDieRegion, readDice, inspectSicBoDice, sicboCountdown, readSuit };
+  function readSuit(image) {
+    const direct = readSuitAt(image);
+    if (direct) return direct;
+    const boosted = validImage(image) && undim(image);
+    return boosted ? readSuitAt(boosted) : null;
+  }
+
+  const ScreenVision = { parseResult, parseRound, parseSicBoHistory, parseMoney, teenBadge, teenBannerRect, readDie, readDieRegion, readDice, inspectSicBoDice, sicboCountdown, readSuit };
   if (typeof module !== 'undefined' && module.exports) module.exports = ScreenVision;
   else root.ScreenVision = ScreenVision;
 })(typeof window !== 'undefined' ? window : this);

@@ -285,19 +285,27 @@
     } catch { fail(); }
   }
 
+  function extractSessionSyncEntries(gameId, b, sessionId) {
+    if (!['sicbo', 'kickoff', 'teenpatti'].includes(gameId)) return [];
+    return b.entries.filter(e => e.s === sessionId).map(({ t, s, raw, screen, scoreHit }) => ({
+      t, s, raw: Array.isArray(raw) ? raw.slice() : raw,
+      ...(screen === undefined ? {} : { screen: { ...screen } }),
+      ...(scoreHit === undefined ? {} : { scoreHit }),
+    }));
+  }
+
+  function hasActiveSession(b) {
+    const cur = b.sessions[b.sessions.length - 1];
+    return b.entries.some((e) => e.s === cur.id) || cur.endedAt !== undefined || !!cur.missedRoll;
+  }
+
   function newSession() {
     if (!ready) return;
     cancelVoice();
     if (screenReader?.canSwitch?.() === false) return toast('A verified hand is waiting. Finish or clear manual input, then resume recording.');
-    if (!book().entries.some((e) => e.s === curSession().id) && curSession().endedAt === undefined && !curSession().missedRoll) return toast('Current session is already empty');
+    if (!hasActiveSession(book())) return toast('Current session is already empty');
     const gameId = data.cur.game;
-    const entries = ['sicbo', 'kickoff', 'teenpatti'].includes(gameId)
-      ? book().entries.filter(e => e.s === curSession().id).map(({ t, s, raw, screen, scoreHit }) => ({
-        t, s, raw: Array.isArray(raw) ? raw.slice() : raw,
-        ...(screen === undefined ? {} : { screen: { ...screen } }),
-        ...(scoreHit === undefined ? {} : { scoreHit }),
-      }))
-      : [];
+    const entries = extractSessionSyncEntries(gameId, book(), curSession().id);
     screenReader?.stop('New session selected; click Start to record');
     const b = book(), key = `${data.cur.site}:${data.cur.game}`;
     data = { ...data, books: { ...data.books, [key]: { ...b, sessions: [...b.sessions, { id: uid(), start: Date.now() }] } } };
@@ -316,7 +324,26 @@
     if (screenReader?.canSwitch?.() === false) { $('site').value = data.cur.site; $('games').value = data.cur.game; return toast('A verified hand is waiting. Finish or clear manual input, then resume recording.'); }
     screenReader?.stop('Casino/game changed; click Start to record');
     game().emptyPending(); // Cancel an active card timer before leaving its game.
+    const prevSite = data.cur.site, prevGame = data.cur.game;
+    const gameChanged = gameId !== prevGame || site !== prevSite;
+    let prevSyncEntries = [];
+    if (gameChanged) {
+      const prevKey = `${prevSite}:${prevGame}`;
+      const prevBook = data.books[prevKey];
+      if (prevBook && hasActiveSession(prevBook)) {
+        const prevSess = prevBook.sessions[prevBook.sessions.length - 1];
+        prevSyncEntries = extractSessionSyncEntries(prevGame, prevBook, prevSess.id);
+        data = { ...data, books: { ...data.books, [prevKey]: { ...prevBook, sessions: [...prevBook.sessions, { id: uid(), start: Date.now() }] } } };
+      }
+    }
     data.cur = { site, game: gameId };
+    if (gameChanged) {
+      const nextKey = `${site}:${gameId}`;
+      const nextBook = book();
+      if (hasActiveSession(nextBook)) {
+        data = { ...data, books: { ...data.books, [nextKey]: { ...nextBook, sessions: [...nextBook.sessions, { id: uid(), start: Date.now() }] } } };
+      }
+    }
     pending = game().emptyPending();
     noBetArmed = false;
     manualBetAmount = null;
@@ -324,6 +351,7 @@
     renderPad();
     render();
     screenReader?.refresh();
+    if (prevSyncEntries.length) void syncSessionResults(prevGame, prevSyncEntries);
   }
 
   // ---------- render ----------
@@ -423,12 +451,16 @@
     const nx = view.next, g = game();
     const last = view.rows[view.rows.length - 1];
     let lastLine = '';
-    if (last && (last.result || last.noBet)) {
-      if (last.noBet) lastLine = `<div class="last muted">NO BET · skipped ($0) · flow continues</div>`;
+    if (last && (last.result || last.noBet || last.role === 'tie')) {
+      if (last.role === 'tie') {
+        if (last.result === 'push') lastLine = `<div class="last push">TIE · PUSH ($0) — not counted in group</div>`;
+        else if (last.result === 'loss') lastLine = `<div class="last loss">DRAW · Loss · ${signed(last.pnl)} — not counted in group</div>`;
+        else lastLine = `<div class="last push">DRAW / TIE — recorded, not counted in group</div>`;
+      }
+      else if (last.noBet) lastLine = `<div class="last muted">NO BET · skipped ($0) · flow continues</div>`;
       else if (last.setEnd === 'bust') lastLine = `<div class="last loss">SET BUST · ${signed(last.pnl)} · pattern repeated</div>`;
       else if (last.result === 'win') lastLine = `<div class="last win">${last.recovery ? `RECOVERY WIN (Set ${last.recovery.currentSet} of ${last.recovery.totalSets})` : `WIN on bet ${last.bet.step + 1}`} · ${signed(last.pnl)}</div>`;
       else if (last.result === 'loss') lastLine = `<div class="last loss">Loss · ${signed(last.pnl)}</div>`;
-      else if (last.result === 'push') lastLine = `<div class="last push">TIE · PUSH — played as ${g.sides[last.effSide].label} → ${last.setEnd === 'won' ? 'set ends (no money)' : last.setEnd === 'bust' ? 'set bust (no money)' : 'moves to next bet'}</div>`;
     }
 
     let recBanner = '';
@@ -877,13 +909,11 @@
     const res = r.noBet ? '<i class="res bacc-bead-res nb">Ø</i>' : r.result === 'win' ? '<i class="res bacc-bead-res win">\u2713</i>' : r.result === 'loss' ? '<i class="res bacc-bead-res loss">\u2717</i>' : r.push ? '<i class="res bacc-bead-res push">P</i>' : '';
     const role = r.role === 'factor' ? '<i class="role bacc-bead-role">F</i>' : r.role === 'factor-wait' ? '<i class="role bacc-bead-role cd">W</i>' : r.role === 'factor-break' ? '<i class="role bacc-bead-role cd">↻</i>' : r.role === 'cooldown' ? '<i class="role bacc-bead-role cd">CD</i>' : '';
     const end = r.setEnd === 'bust' ? ' bust' : r.setEnd === 'won' ? ' won' : '';
-    const as = r.push && r.effSide ? ` as ${g.sides[r.effSide].label}` : '';
-    if (r.push && r.effSide) c.sub = '→' + g.sides[r.effSide].short;
     if ((g.id === 'teenpatti' || g.id === 'baccarat') && r.screen && r.raw?.w) c.sub = 'winner only';
     const nbText = r.noBet ? ' [NO BET] ' : '';
     const recText = r.recovery ? ` [Recovery ${r.recovery.currentSet}/${r.recovery.totalSets}] ` : '';
     const scoreText = r.scoreHit ? ' [SCORE HIT] ' : '';
-    const tip = `${scoreText}${nbText}${recText}` + (r.push ? `Tie, played${as || ' as nothing (no prior winner)'} · ` : '') + (r.role === 'factor' ? `Factor · fading ${r.pattern}` : r.role === 'factor-wait' ? `Delayed bet wait (${r.delayLeft} remaining)` : r.role === 'factor-break' ? 'Pattern broke during delay; sequence reset' : r.role === 'cooldown' ? `Cooldown after ${r.cooldownReason || 'bust'} (${r.cooldownLeft} remaining)` : r.bet ? `Bet ${g.sides[r.bet.side].label} ${fmt(r.bet.amount)} → ${r.result}` : '') + ' · double-click to toggle No Bet';
+    const tip = `${scoreText}${nbText}${recText}` + (r.role === 'tie' ? 'Tie / Draw (not counted in group) · ' : '') + (r.role === 'factor' ? `Factor · fading ${r.pattern}` : r.role === 'factor-wait' ? `Delayed bet wait (${r.delayLeft} remaining)` : r.role === 'factor-break' ? 'Pattern broke during delay; latest group retained for the next factor' : r.role === 'cooldown' ? `Cooldown after ${r.cooldownReason || 'bust'} (${r.cooldownLeft} remaining)` : r.bet ? `Bet ${g.sides[r.bet.side].label} ${fmt(r.bet.amount)} → ${r.result}` : '') + ' · double-click to toggle No Bet';
     // Hover shows only what the bead can't: the dice actually rolled. Quick-entry rounds have none.
     let fullTip = '';
     if (g.id === 'sicbo' && Array.isArray(r.raw)) {
@@ -1482,12 +1512,14 @@
   $('site').onchange = (e) => switchTo(e.target.value, data.cur.game);
   $('games').onchange = (e) => switchTo(data.cur.site, e.target.value);
   // One settings cog button opens the Settings and Visual Recorder giant popup.
-  function openPopup(tab = 'settings') {
+  let popupTab = 'settings';
+  function openPopup(tab = popupTab) {
+    popupTab = tab === 'recorder' ? 'recorder' : 'settings';
     const pop = $('optionsMenu');
     if (!pop) return;
     const tabSet = $('tabSettings'), tabRec = $('tabRecorder');
     const panSet = $('panelSettings'), panRec = $('panelRecorder');
-    if (tab === 'recorder') {
+    if (popupTab === 'recorder') {
       tabSet?.classList.remove('on');
       tabSet?.setAttribute?.('aria-selected', 'false');
       tabRec?.classList.add('on');
@@ -1521,7 +1553,8 @@
     }
   }
 
-  if ($('settingsBtn')) $('settingsBtn').onclick = () => openPopup('settings');
+  if ($('settingsBtn')) $('settingsBtn').onclick = () => openPopup(document.body?.classList?.contains?.('recording') || $('screenCaptureIndicator')?.dataset?.active === 'true' ? 'recorder' : popupTab);
+  window.openRecorderPanel = () => openPopup('recorder');
   if ($('tabSettings')) $('tabSettings').onclick = () => openPopup('settings');
   if ($('tabRecorder')) $('tabRecorder').onclick = () => openPopup('recorder');
   if ($('recorderToggle')) $('recorderToggle').onclick = () => openPopup('recorder');

@@ -6,7 +6,8 @@ const { createDefault, validate } = require('../js/data');
 
 module.exports = async function checkSicBoHistoryReader(page, file, reads, waitFor) {
   await require('./sicbo-reader-browser')(page);
-  await page.locator('#optionsToggle').click();
+  if (!await page.locator('#optionsMenu').evaluate(m => m.matches(':popover-open'))) await page.locator('#settingsBtn').click();
+  await page.locator('#tabSettings').click();
   await page.locator('#resetAll').click();
   await page.waitForFunction(() => document.querySelector('#sessionInfo').textContent.includes('0 rolls'));
   await page.keyboard.press('Escape');
@@ -17,14 +18,18 @@ module.exports = async function checkSicBoHistoryReader(page, file, reads, waitF
   } } });
   const seedFile = `${file}.sicbo-history-seed.json`;
   fs.writeFileSync(seedFile, JSON.stringify(seed));
-  await page.locator('#optionsToggle').click();
+  await page.locator('#settingsBtn').click();
+  await page.locator('#tabSettings').click();
   await page.locator('#import').setInputFiles(seedFile);
   await waitFor(() => JSON.parse(fs.readFileSync(file)).books['shuff:sicbo']?.sessions[0]?.id === 'history-reader', 'history session fixture was not imported');
   await page.keyboard.press('Escape');
   await page.evaluate(() => localStorage.removeItem('betrplayr.sicbo.regions.shuff'));
   await page.reload();
   await page.waitForFunction(() => document.querySelector('#screenStart') && !document.querySelector('#screenStart').disabled);
-  if (!await page.locator('#screenStart').isVisible()) await page.locator('#recorderToggle').click();
+  if (!await page.locator('#screenStart').isVisible()) {
+    await page.locator('#settingsBtn').click();
+    await page.locator('#tabRecorder').click();
+  }
   assert.equal(await page.locator('#screenSicBoCalibration [data-screen-region]').count(), 1);
   assert.equal(await page.locator('#screenHistorySelect').isVisible(), true);
   for (const id of ['screenDiceSelect', 'screenBannerSelect', 'screenDicePreview', 'screenBannerPreview']) {

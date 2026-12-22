@@ -4,11 +4,13 @@
   const presets = {
     sicbo: { result: [.44, .367, .12, .05], dice: [.34, .12, .32, .49] },
     teenpatti: { result: [.44, .32, .13, .065], cards: [.25, .52, .48, .16] },
+    baccarat: { result: [.44, .32, .13, .065] },
     kickoff: { result: [.465, .298, .07, .033], red: [.17, .26, .30, .43], blue: [.52, .08, .30, .60] },
   };
   function wagerFields(game) {
     const main = [['A', 'side A'], ['B', 'side B'], ...(game === 'sicbo' ? [] : [['T', 'tie/draw']])];
     const side = game === 'teenpatti' ? [['A_PLUS', 'Player A Pair Plus'], ['B_PLUS', 'Player B Pair Plus'], ['BONUS', '3+3 Bonus']]
+      : game === 'baccarat' ? [['P_PAIR', 'Player Pair'], ['B_PAIR', 'Banker Pair']]
       : game === 'sicbo' ? [['ANY_TRIPLE', 'any triple'], ...Array.from({ length: 14 }, (_, i) => [`TOTAL_${i + 4}`, `total ${i + 4}`]),
         ...['SINGLE', 'DOUBLE', 'TRIPLE'].flatMap(type => Array.from({ length: 6 }, (_, i) => [`${type}_${i + 1}`, `${type.toLowerCase()} ${i + 1}`])),
         ...Array.from({ length: 6 }, (_, i) => Array.from({ length: 5 - i }, (_, j) => [`COMBO_${i + 1}${i + j + 2}`, `combination ${i + 1}+${i + j + 2}`])).flat()]
@@ -63,7 +65,7 @@
   function detectTable(source, game) {
     const small = crop(source, [0, 0, source.width, source.height], Math.min(1, 640 / source.width));
     const { width, height, data } = rgba(small);
-    const localBounds = game === 'sicbo' || game === 'teenpatti' || game === 'kickoff';
+    const localBounds = game === 'sicbo' || game === 'teenpatti' || game === 'kickoff' || game === 'baccarat';
     const rows = [], hitRows = [];
     for (let y = 0; y < height; y++) {
       let count = 0, left = width, right = 0;
@@ -72,11 +74,12 @@
         const i = (y * width + x) * 4, r = data[i], g = data[i + 1], b = data[i + 2];
         const hit = game === 'sicbo' ? r > 65 && r > g * 1.45 && r > b * 1.4
           : game === 'teenpatti' ? b > 70 && b > r * 1.4 && b > g * 1.15
+          : game === 'baccarat' ? (g > 60 && g > r * 1.25 && g > b * 1.15) || (b > 70 && b > r * 1.4 && b > g * 1.15) || (r > 65 && r > g * 1.45 && r > b * 1.4)
           : (r > 65 && r > g * 1.5 && r > b * 1.25) || (b > 65 && b > r * 1.3 && b > g * 1.3) || (r > 65 && b > 65 && r > g * 1.2 && b > g * 1.2);
         if (hit) { count++; left = Math.min(left, x); right = Math.max(right, x); if (localBounds) hits.push(x); }
       }
-      // Ignore window outlines; merge blue felt on both sides of the dealer.
-      rows.push(localBounds ? dominantSpan(hits, Math.max(3, width * .015), game === 'teenpatti' || game === 'kickoff' ? width * .025 : Infinity) : { count, left, right });
+      // Ignore window outlines; merge felt on both sides of the dealer.
+      rows.push(localBounds ? dominantSpan(hits, Math.max(3, width * .015), game === 'teenpatti' || game === 'kickoff' || game === 'baccarat' ? width * .025 : Infinity) : { count, left, right });
       if (game === 'kickoff') hitRows.push(hits);
     }
     const matches = r => localBounds ? r.count > width * .12 && r.right - r.left + 1 > width * .22 : r.count > width * .40;
@@ -148,12 +151,12 @@
   }
   function image(id, source, rect, mode = 'text', scale = 3) {
     const c = crop(source, rect, scale);
-    if (id === 'result' || id === 'resultTight' || id === 'resultSoft' || mode === 'rank') {
+    if (id === 'result' || id === 'resultTight' || id === 'resultSoft' || id === 'resultBright' || mode === 'rank') {
       const ctx = c.getContext('2d'), pixels = rgba(c);
       for (let i = 0; i < pixels.data.length; i += 4) {
-        const [r, g, b] = pixels.data.slice(i, i + 3);
+        const r = pixels.data[i], g = pixels.data[i + 1], b = pixels.data[i + 2];
         const ink = mode === 'rank' ? Math.max(r, g, b) < 110 || (r > g * 1.6 && r > b * 1.6 && r > 80 && g < 140)
-          : Math.min(r, g, b) > (id === 'resultSoft' ? 180 : 225);
+          : Math.min(r, g, b) > (id === 'resultBright' ? 240 : id === 'resultSoft' ? 180 : 208);
         const value = ink ? 0 : 255;
         pixels.data[i] = value; pixels.data[i + 1] = value; pixels.data[i + 2] = value;
       }
@@ -175,7 +178,7 @@
         for (let y = 0; y < height; y++) { removeEdge(y * width); removeEdge(y * width + width - 1); }
         ctx.putImageData(pixels, 0, 0);
       }
-      if (id === 'result') return { id, mode, png: c.toDataURL('image/png') };
+      if (id === 'result' || id === 'resultBright') return { id, mode, png: c.toDataURL('image/png') };
       const w = c.width, h = c.height;
       let left = w, right = 0, top = h, bottom = 0;
       for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (pixels.data[(y * w + x) * 4] === 0) {
@@ -354,8 +357,23 @@
     const region = name => absolute(area, layout[name]);
     const teenLive = gameId === 'teenpatti' && overrides.source;
     const fast = teenLive && overrides.source === 'winner';
-    const badge = !teenLive || vision.teenBadge(rgba(crop(frame, region('result'))));
-    const requests = fast ? [image('resultTight', frame, region('result'))] : [image('result', frame, region('result')), image('resultTight', frame, region('result')), image('resultSoft', frame, region('result')), image('resultRaw', frame, region('result'))];
+    const resultBox = region('result');
+    const selected = teenLive && rgba(crop(frame, resultBox));
+    let badge = !teenLive || vision.teenBadge(selected);
+    if (fast && overrides.watchBanner) {
+      const strip = vision.teenBannerRect(selected);
+      if (strip) {
+        resultBox[0] += strip[0]; resultBox[1] += strip[1];
+        resultBox[2] = strip[2]; resultBox[3] = strip[3];
+        badge = true;
+      } else if (!badge) {
+        return { area, observation: null, hasResult: false, phase: false };
+      }
+    }
+    const requests = fast ? [image('resultTight', frame, resultBox), image('resultSoft', frame, resultBox)] : [image('result', frame, resultBox), image('resultTight', frame, resultBox), image('resultSoft', frame, resultBox), image('resultRaw', frame, resultBox)];
+    // Identical thresholded crops supply the same evidence. Avoid a second OCR pass.
+    if (fast && requests[0].png === requests[1].png) requests.pop();
+    if (fast && overrides.watchBanner) requests.push(image('resultBright', frame, resultBox));
     if (teenLive && layout.phase && overrides.phaseText) requests.push(image('phase', frame, region('phase')));
     const result = await recognize(requests);
     const phase = teenLive && result.phase?.confidence >= 80 && result.phase.text.trim().toUpperCase().replace(/\s+/g, ' ') === overrides.phaseText;
@@ -372,11 +390,11 @@
         }
       } catch (err) { if (!teenLive) throw err; }
     }
-    const valid = [result.result, result.resultTight, result.resultSoft, result.resultRaw].filter(r => r && vision.parseResult(gameId, r.text));
+    const valid = [result.result, result.resultTight, result.resultSoft, result.resultBright, result.resultRaw].filter(r => r && vision.parseResult(gameId, r.text));
     if (new Set(valid.map(r => JSON.stringify(vision.parseResult(gameId, r.text)))).size > 1) return { observation: null, area, round, phaseReading, hasResult: null, message: 'Result reads disagree; waiting' };
     const resultRead = valid.sort((a, b) => b.confidence - a.confidence)[0] || result.result || result.resultTight;
     const parsed = badge ? vision.parseResult(gameId, resultRead.text) : null;
-    if (!parsed) return { observation: null, area, round, wager, phase, phaseReading, hasResult: teenLive && vision.parseResult(gameId, resultRead.text) ? true : teenLive ? null : false, message: teenLive ? (phase ? 'Betting phase detected' : 'Result badge or text unclear; waiting') : 'Waiting for a completed result banner' };
+    if (!parsed) return { observation: null, area, round, wager, phase, phaseReading, hasResult: teenLive && valid.length ? true : teenLive && badge ? null : false, message: teenLive ? (phase ? 'Betting phase detected' : 'Result badge or text unclear; waiting') : 'Waiting for a completed result banner' };
     if (wager.status === 'observed' && wager.bets.every(b => b.amount === 0)) wager = { status: 'unknown' };
     let confidence = resultRead.confidence, raw;
     if (gameId === 'sicbo') {
@@ -388,10 +406,21 @@
       const blue = vision.readDieRegion(rgba(crop(frame, region('blue'))));
       if (!red || !blue) return { observation: null, area, round, wager, hasResult: true, message: 'Dice unclear; adjust red and blue die regions' };
       raw = [red.value, blue.value]; confidence = Math.min(confidence, red.confidence, blue.confidence);
-    } else if (fast) {
+    } else if (fast || gameId === 'baccarat') {
       raw = { w: parsed.side || 'T' };
     } else {
-      const hand = crop(frame, region('cards')), boxes = cardBoxes(hand);
+      const rawHand = crop(frame, region('cards'));
+      const hp = rgba(rawHand); let handPeak = 0;
+      for (let i = 0; i < hp.data.length; i += 4) { const m = Math.max(hp.data[i], hp.data[i + 1], hp.data[i + 2]); if (m > handPeak) handPeak = m; }
+      if (handPeak >= 150 && handPeak <= 242) {
+        for (let i = 0; i < hp.data.length; i += 4) {
+          hp.data[i] = Math.min(255, Math.round(hp.data[i] / .92));
+          hp.data[i + 1] = Math.min(255, Math.round(hp.data[i + 1] / .92));
+          hp.data[i + 2] = Math.min(255, Math.round(hp.data[i + 2] / .92));
+        }
+        rawHand.getContext('2d').putImageData(hp, 0, 0);
+      }
+      const hand = rawHand, boxes = cardBoxes(hand);
       if (boxes.length !== 6) return { observation: null, area, round, wager, phase, phaseReading, hasResult: true, message: 'Waiting for six unobstructed cards' };
       const ranks = [], suits = [];
       for (let i = 0; i < boxes.length; i++) {
@@ -411,7 +440,7 @@
       if (new Set(cards).size !== 6) return { observation: null, area, round, wager, phase, phaseReading, hasResult: true, message: 'Duplicate card reading; nothing recorded' };
       raw = { c: cards }; // Cards are grouped by player, unlike manual alternating entry.
     }
-    return { area, round, phase, phaseReading, hasResult: true, observation: { round, raw, result: parsed, resultText: resultRead.text, confidence, wager, ...(fast ? { source: 'winner' } : {}) } };
+    return { area, round, phase, phaseReading, hasResult: true, observation: { round, raw, result: parsed, resultText: resultRead.text, confidence, wager, ...(fast || gameId === 'baccarat' ? { source: 'winner' } : {}) } };
   }
 
   function init({ getContext, record, rollDetected = () => {}, readingStatus = () => {} }) {
@@ -428,6 +457,7 @@
     let captureCheck = null, checkAfter = 0;
     let shareConfirmed = false;
     let teenConfig = {}, teenClock = null, teenPending = null, teenConfirmed = false, teenDrawn = new Set();
+    let banner = null, clearSince = null;
     const teenKey = () => `${savedKey()}.teen`;
     function saveTeen() { try { localStorage.setItem(teenKey(), JSON.stringify(teenConfig)); } catch { status.textContent = 'Calibration kept for this session; browser storage unavailable'; } }
     const sameSlots = (a, b) => a && b && a.length === b.length && a.every((slot, i) => slot.length === b[i].length && slot.reduce((sum, value, j) => sum + Math.abs(value - b[i][j]), 0) / slot.length <= .65);
@@ -554,6 +584,7 @@
       const priorStream = stream; stream = null;
       if (priorStream) priorStream.getTracks().forEach(t => t.stop());
       video = null; bound = null; tested = null; tracker.reset(); wagerState = { stable: {}, candidate: null }; roundClock = null; teenClock = null;
+      banner = null; clearSince = null;
       teenConfirmed = false; teenDrawn = new Set(); $('screenTeenConfirm').disabled = true;
       $('screenStart').disabled = false; $('screenStop').disabled = true; $('screenSave').disabled = true;
       $('screenSyncStart').disabled = true;
@@ -569,13 +600,16 @@
     function fields() {
       const g = getContext().game.id;
       const names = [['table', 'Whole game table'], ...(g === 'sicbo' ? [] : [['result', 'Result banner']]),
-        ...(g === 'sicbo' ? [] : g === 'teenpatti' ? [['cards', 'Six face-up cards']] : [['red', 'Red die (tight crop)'], ['blue', 'Blue die (tight crop)']]),
+        ...(g === 'sicbo' || g === 'baccarat' ? [] : g === 'teenpatti' ? [['cards', 'Six face-up cards']] : [['red', 'Red die (tight crop)'], ['blue', 'Blue die (tight crop)']]),
         ...wagerFields(g)];
       $('screenField').innerHTML = names.map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
       loadLayout();
       $('screenSicBoCalibration').hidden = g !== 'sicbo';
       $('screenTeenCalibration').hidden = g !== 'teenpatti';
       $('screenSelectArea').hidden = g === 'sicbo';
+      const cardGame = g === 'teenpatti' || g === 'baccarat';
+      $('screenSelectArea').textContent = cardGame ? 'Watch winner' : 'Draw whole table';
+      $('screenWholeTable').hidden = !cardGame;
       $('screenStart').textContent = g === 'sicbo' ? 'Share screen' : 'Start';
       $('screenSyncStart').hidden = g !== 'sicbo';
     }
@@ -653,13 +687,15 @@
         for (const key of ['result', 'phase']) {
           const target = $(`screenTeen${key === 'result' ? 'Result' : 'Phase'}Preview`);
           target.getContext('2d').clearRect(0, 0, target.width, target.height);
-          if (teenConfig[key] && overrides[key] && teenConfig.width === frame.width && teenConfig.height === frame.height) {
+          if (banner) {
+            if (key === 'result') target.getContext('2d').drawImage(frame, ...absolute(area, banner), 0, 0, target.width, target.height);
+          } else if (teenConfig[key] && overrides[key] && teenConfig.width === frame.width && teenConfig.height === frame.height) {
             const box = absolute(area, overrides[key]);
             target.getContext('2d').drawImage(frame, ...box, 0, 0, target.width, target.height);
           }
         }
       }
-      const regions = { ...presets[getContext().game.id], ...overrides };
+      const regions = banner ? { result: banner } : { ...presets[getContext().game.id], ...overrides };
       ctx.lineWidth = Math.max(2, frame.width / 700); ctx.strokeStyle = '#52f2a8';
       for (const [key, r] of Object.entries(regions)) {
         if (key === 'table') continue;
@@ -709,25 +745,27 @@
           if (decision.status === 'gap') { status.textContent = decision.message; $('screenTimingStatus').textContent = decision.message; }
           return;
         }
-        const teen = context.game.id === 'teenpatti' && live;
+        const teen = context.game.id === 'teenpatti' && live && !banner;
         const phrase = String(teenConfig.phaseText || '').trim().toUpperCase().replace(/\s+/g, ' ');
         if (teen && (!teenConfig.result || !teenConfig.phase || !overrides.result || !overrides.phase || teenConfig.width !== frame.width || teenConfig.height !== frame.height || !phrase || root.ScreenVision.parseResult('teenpatti', phrase))) {
           area = overrides.table ? absolute([0, 0, frame.width, frame.height], overrides.table) : detectTable(frame, 'teenpatti'); paint();
-          status.textContent = 'Select result and phase areas for this screen and enter the exact phase text'; $('screenTeenState').textContent = status.textContent; return;
+          status.textContent = 'Select result and phase areas and enter the exact phase text, or use Watch winner for the banner alone.'; $('screenTeenState').textContent = status.textContent; return;
         }
         if (teen && !teenConfirmed) {
           area = overrides.table ? absolute([0, 0, frame.width, frame.height], overrides.table) : detectTable(frame, 'teenpatti'); paint();
           $('screenTeenConfirm').disabled = false;
           status.textContent = 'Confirm the saved reading areas for this shared screen'; $('screenTeenState').textContent = status.textContent; return;
         }
-        if (teen && teenPending) {
+        if ((teen || banner) && teenPending) {
           if (teenPending.bound.site !== bound.site || teenPending.bound.game !== bound.game || teenPending.bound.session !== bound.session) { status.textContent = 'Verified hand waiting in its original session'; $('screenTeenState').textContent = status.textContent; return; }
           if (!record(teenPending.entry, teenPending.bound)) { status.textContent = 'Verified hand waiting; finish manual entry before recording'; $('screenTeenState').textContent = status.textContent; return; }
           teenPending = null; teenClock = null; status.textContent = 'Recorded verified hand'; $('screenTeenState').textContent = status.textContent;
         }
-        const result = await readFrame(frame, context.game.id, teen ? { ...overrides, source: teenConfig.source === 'winner' ? 'winner' : 'cards', phaseText: phrase } : overrides);
+        const layout = banner ? { table: [0, 0, 1, 1], result: banner, source: 'winner', watchBanner: true }
+          : teen ? { ...overrides, source: teenConfig.source === 'winner' ? 'winner' : 'cards', phaseText: phrase } : overrides;
+        const result = await readFrame(frame, context.game.id, layout);
         if (token !== generation) return;
-        if (teen && (!video || video.videoWidth !== frame.width || video.videoHeight !== frame.height)) { stop('Capture size changed. Recalibrate the reading areas.'); return; }
+        if ((teen || banner) && (!video || video.videoWidth !== frame.width || video.videoHeight !== frame.height)) { stop('Capture size changed. Recalibrate the reading areas.'); return; }
         area = result.area; paint();
         if (context.game.id === 'teenpatti') {
           const observation = result.observation;
@@ -737,25 +775,32 @@
             : 'Winner: waiting';
         }
         const now = Date.now();
-        if (teen) {
+        if (teen || banner) {
+          // A sustained clear interval substitutes for the pre-deal signal only in banner mode.
+          if (banner) {
+            clearSince = result.hasResult === false ? clearSince ?? now : null;
+            result.phase = clearSince !== null && now - clearSince >= 1500;
+          }
           const phaseReading = result.phaseReading;
           $('screenTeenPhaseRead').textContent = phaseReading?.text.trim() ? `Phase read: ${phaseReading.text} · OCR score ${Math.round(phaseReading.confidence)}/100${phaseReading.matched ? ' · matches' : ' · check phrase or crop'}` : 'Phase text not visible';
           if (!teenClock) teenClock = root.ScreenCapture.createTeenPhaseClock({ now });
           const readRound = teenClock.read(result.phase === true, result.hasResult === true, now);
           wagerState = root.ScreenCapture.trackWagers(wagerState, readRound, result.wager || result.observation?.wager, now);
           if (result.phase && result.hasResult === true) { tracker.reset(); status.textContent = 'Phase and result overlap; waiting for a clear transition'; }
-          else if (!readRound) status.textContent = result.phase ? 'Checking the next round phase' : 'Waiting for the next round phase';
+          else if (!readRound) status.textContent = banner ? 'Waiting for the winner banner to clear' : result.phase ? 'Checking the next round phase' : 'Waiting for the next round phase';
           else {
             const confirmed = wagerState.stable[readRound];
             const observation = result.observation ? { ...result.observation, round: readRound, ...(confirmed ? { wager: confirmed.wager } : {}) } : null;
             const decision = tracker.read(observation, { game: context.game, entries: context.entries, now });
-            status.textContent = observation ? (result.message || decision.message || '') : result.hasResult === true ? (result.message || 'Result unclear; waiting') : 'Waiting for the winner';
+            status.textContent = observation ? decision.message : result.hasResult === false || !banner && result.hasResult !== true
+              ? 'Waiting for the winner' : result.message || 'Result unclear; waiting';
             if (decision.status === 'ready') {
               teenPending = { entry: decision.entry, bound: { ...bound } };
               if (record(teenPending.entry, teenPending.bound)) { teenPending = null; teenClock.recorded(); status.textContent = 'Recorded verified hand'; }
               else status.textContent = 'Verified hand waiting; finish manual entry before recording';
             }
           }
+          if (banner) $('screenTeenPhaseRead').textContent = 'Winner only · no pre-deal text needed';
           if (teenClock.gap()) status.textContent += ' · Possible missed hand; review history';
           $('screenTeenState').textContent = status.textContent; return;
         }
@@ -778,7 +823,7 @@
         if (token === generation) { tracker.reset(); status.textContent = err.message; }
       } finally {
         if (busyGeneration === token) busyGeneration = null;
-        if (live && token === generation && stream && (!sicbo() || synced)) timer = setTimeout(tick, sicbo() ? 500 : context.game.id === 'teenpatti' ? 200 : 1800);
+        if (live && token === generation && stream && (!sicbo() || synced)) timer = setTimeout(tick, sicbo() ? 500 : banner || context.game.id === 'teenpatti' ? 200 : 1800);
       }
     }
     function tick() {
@@ -799,13 +844,27 @@
       bound = { site: getContext().site, game: getContext().game.id, session: getContext().session };
       $('screenStart').disabled = true;
       try {
-        const selected = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 2 }, audio: false });
+        const selected = await navigator.mediaDevices.getDisplayMedia({
+          // Chromium defaults to a downscaled frame (1440x810 for a 1920x1080 monitor); ask for native pixels for OCR.
+          video: { frameRate: 2, width: { ideal: 4096 }, height: { ideal: 4096 } }, audio: false,
+        });
         if (token !== generation) { selected.getTracks().forEach(t => t.stop()); return; }
         stream = selected; dimensions = ''; frame = null;
         selected.getVideoTracks()[0].onended = () => { if (stream === selected) stop('Screen sharing ended'); };
         video = document.createElement('video'); video.muted = true; video.srcObject = selected; await video.play();
         if (token !== generation) return;
-        if (!video.videoWidth || !video.videoHeight) throw new Error('Shared screen has no video frame. Share the casino tab or window again.');
+        if (!video.videoWidth || !video.videoHeight) throw new Error('Shared screen has no video frame. Share Entire Screen or a Chromium tab.');
+        const hasSignal = () => {
+          const probe = canvas(Math.min(64, video.videoWidth), Math.min(64, video.videoHeight));
+          probe.getContext('2d').drawImage(video, 0, 0, probe.width, probe.height);
+          const d = rgba(probe).data;
+          for (let i = 0; i < d.length; i += 16) if (d[i] || d[i + 1] || d[i + 2]) return true;
+          return false;
+        };
+        for (let tries = 0; tries < 5 && !hasSignal(); tries++) await new Promise(r => setTimeout(r, 100));
+        if (token !== generation) return;
+        if (!hasSignal()) throw new Error('Shared window is blank on Wayland — choose Entire Screen or a Chromium tab.');
+        if ($('optionsMenu') && !$('panelRecorder')?.hidden) root.openRecorderPanel?.();
         $('screenStop').disabled = false; if (!sicbo()) document.body.classList.add('recording');
         $('screenCaptureIndicator').dataset.active = 'true'; $('screenCaptureIndicator').textContent = 'Capturing';
         status.textContent = 'Reading casino screen locally…';
@@ -871,7 +930,7 @@
       return [Math.max(0, Math.min(target.width, (e.clientX - r.left) * target.width / r.width)), Math.max(0, Math.min(target.height, (e.clientY - r.top) * target.height / r.height))];
     }
     function pauseReading() {
-      generation++; clearTimeout(timer); timer = null; tracker.reset(); resetConsensus(); teenClock = null; tested = null; $('screenSave').disabled = true;
+      generation++; clearTimeout(timer); timer = null; tracker.reset(); resetConsensus(); teenClock = null; clearSince = null; tested = null; $('screenSave').disabled = true;
       if (sicbo()) { synced = false; syncAt = null; document.body.classList.remove('recording'); readingStatus(null); $('screenSyncStart').textContent = 'Start synced'; }
     }
     function resumeReading() {
@@ -900,12 +959,13 @@
     function openAreaEditor(key = 'table') {
       if (sicbo() && synced && historyTracker?.pending()) { status.textContent = 'History recovery pending. Let it finish, or Stop before changing the area.'; return; }
       if (stream && video?.readyState >= 2) { frame = canvas(video.videoWidth, video.videoHeight); frame.getContext('2d').drawImage(video, 0, 0); frameAt = Date.now(); }
-      if (!frame) return start(key);
+      if (!frame || (key === 'banner' && !stream)) return start(key);
       selectedRoll = null; rollDrag = null; rollEnd = null;
       selectedRegion = key;
       $('screenAreaUseSaved').hidden = !(sicbo() && key === 'history' && stream && root.SicBoRegions.complete(profile) && root.SicBoRegions.matches(profile, frame.width, frame.height));
       pauseReading(); selecting = true; selectionDrag = null; selectionEnd = null;
       $('screenAreaHint').textContent = key === 'dice' ? 'Draw the whole dice bowl, including the green countdown.' : key === 'result' ? 'Draw the completed result banner.' : key === 'phase' ? 'Draw the exact text visible before the deal.' : key === 'history' ? 'Draw the history section containing all three rolls.' : 'Drag around the whole game video.';
+      if (key === 'banner') $('screenAreaHint').textContent = 'Draw around the changing winner text and its colored background, not a permanent player label.';
       status.textContent = `Draw ${key} area`;
       paintSelection(); areaDialog.showModal();
     }
@@ -914,8 +974,9 @@
       status.textContent = stream ? 'Reading casino screen locally…' : 'Selection canceled';
       resumeReading();
     }
-    $('screenSelectArea').onclick = () => openAreaEditor('table');
-    $('screenTeenResultSelect').onclick = () => openAreaEditor('result');
+    $('screenSelectArea').onclick = () => openAreaEditor($('screenWholeTable').hidden ? 'table' : 'banner');
+    $('screenWholeTable').onclick = () => openAreaEditor('table');
+    $('screenTeenResultSelect').onclick = () => openAreaEditor(!teenConfig.phaseText && !teenConfig.phase ? 'banner' : 'result');
     $('screenTeenPhaseSelect').onclick = () => openAreaEditor('phase');
     $('screenTeenConfirm').onclick = () => { if (stream && frame && teenConfig.width === frame.width && teenConfig.height === frame.height && teenConfig.result && teenConfig.phase) { teenConfirmed = true; $('screenTeenConfirm').disabled = true; status.textContent = 'Waiting for the next round phase'; $('screenTeenState').textContent = status.textContent; } };
     $('screenTeenSource').onchange = e => { stop('Source changed; click Start'); teenConfig = { ...teenConfig, source: e.target.value === 'cards' ? 'cards' : 'winner' }; saveTeen(); };
@@ -954,12 +1015,22 @@
         status.textContent = saved ? `${selectedRegion} area saved; waiting for a fresh round` : 'Area set for this session; browser storage unavailable';
         paint(); resumeReading(); return;
       }
+      if (selectedRegion === 'banner') {
+        if (box[2] < 6 || box[3] < 6) { $('screenAreaHint').textContent = 'Draw a larger box around the winner banner.'; return; }
+        banner = [box[0] / frame.width, box[1] / frame.height, box[2] / frame.width, box[3] / frame.height];
+        clearSince = null; dimensions = `${frame.width}x${frame.height}`;
+        wagerState = { stable: {}, candidate: null };
+        selecting = false; areaDialog.close();
+        status.textContent = `Watching ${Math.round(box[2])}×${Math.round(box[3])} · checking winner banner`;
+        resumeReading(); return;
+      }
       if (getContext().game.id === 'teenpatti' && ['result', 'phase'].includes(selectedRegion)) {
         const base = overrides.table ? absolute([0, 0, frame.width, frame.height], overrides.table) : detectTable(frame, 'teenpatti');
         if (!base || box[2] < 5 || box[3] < 5) { $('screenAreaHint').textContent = 'Draw a larger area inside the game table.'; paintSelection(); return; }
         const r = [(box[0] - base[0]) / base[2], (box[1] - base[1]) / base[3], box[2] / base[2], box[3] / base[3]];
         if (r[0] < 0 || r[1] < 0 || r[0] + r[2] > 1 || r[1] + r[3] > 1) { $('screenAreaHint').textContent = 'Keep the area inside the game table.'; paintSelection(); return; }
         if (teenConfig.width !== frame.width || teenConfig.height !== frame.height) teenConfig = { source: teenConfig.source, phaseText: teenConfig.phaseText };
+        banner = null;
         overrides = { ...overrides, [selectedRegion]: r };
         teenConfig = { ...teenConfig, width: frame.width, height: frame.height, [selectedRegion]: true };
         teenDrawn = new Set([...teenDrawn, selectedRegion]); teenConfirmed = teenDrawn.has('result') && teenDrawn.has('phase');
@@ -970,6 +1041,7 @@
       if (box[2] < frame.width * .03 || box[3] < frame.height * .03) {
         $('screenAreaHint').textContent = 'Drag a larger box around the whole game video.'; paintSelection(); return;
       }
+      banner = null;
       const x = box[0] / frame.width, y = box[1] / frame.height;
       overrides = { ...overrides, table: [x, y, Math.min(1 - x, box[2] / frame.width), Math.min(1 - y, box[3] / frame.height)] };
       if (getContext().game.id === 'teenpatti') { teenConfig = { ...teenConfig, result: false, phase: false }; teenConfirmed = false; teenDrawn = new Set(); saveTeen(); }

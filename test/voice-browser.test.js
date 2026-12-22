@@ -38,8 +38,9 @@ test('hold Space voice entry records each game only on release', async () => {
       };
     });
     await page.goto(`http://127.0.0.1:${server.address().port}`);
-    await page.waitForFunction(() => !document.querySelector('#optionsToggle').disabled);
-    await page.locator('#optionsToggle').click();
+    await page.waitForFunction(() => !document.querySelector('#settingsBtn').disabled);
+    await page.locator('#settingsBtn').click();
+    await page.locator('#tabSettings').click();
     await page.locator('#voiceEntry').check();
     await page.keyboard.press('Escape');
     for (const [game, words, expected] of [
@@ -47,7 +48,7 @@ test('hold Space voice entry records each game only on release', async () => {
       ['kickoff', 'six two', [6, 2]],
       ['teenpatti', 'ace spades five diamonds king hearts queen clubs ten spades two hearts', { c: ['As','5d','Kh','Qc','10s','2h'], order: 'alternating' }],
     ]) {
-      await page.locator(`#games [data-v="${game}"]`).click();
+      await page.locator('#games').selectOption(game);
       await page.evaluate(text => { window.voiceWords = text; }, words);
       await page.keyboard.down('Space');
       assert.equal(await page.locator('#voiceBtn svg.mic-icon').count(), 1, 'microphone remains visible while listening');
@@ -63,8 +64,9 @@ test('hold Space voice entry records each game only on release', async () => {
     const saved = JSON.parse(fs.readFileSync(path.join(dir, 'betrplayr.json')));
     for (const game of ['sicbo','kickoff','teenpatti']) assert.equal(saved.books[`shuff:${game}`].entries.length, 1);
     await page.reload();
-    await page.waitForFunction(() => !document.querySelector('#optionsToggle').disabled);
-    await page.locator('#optionsToggle').click();
+    await page.waitForFunction(() => !document.querySelector('#settingsBtn').disabled);
+    await page.locator('#settingsBtn').click();
+    await page.locator('#tabSettings').click();
     assert.equal(await page.locator('#voiceEntry').isChecked(), true, 'voice opt-in survives reload');
   } finally {
     await browser?.close();
