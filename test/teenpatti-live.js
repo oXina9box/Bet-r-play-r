@@ -4,11 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { validate } = require('../js/data');
 module.exports = async function checkTeenPattiLive(page, file, reads, waitFor, checkReloadedResult) {
-  await page.locator('#optionsToggle').click();
+  await page.locator('#settingsBtn').click();
+  await page.locator('#tabSettings').click();
   await page.locator('#resetAll').click();
   await page.waitForFunction(() => document.querySelector('#sessionInfo').textContent.includes('0 rolls'));
   await page.keyboard.press('Escape');
-  await page.locator('#games [data-v="teenpatti"]').click();
+  await page.locator('#games').selectOption('teenpatti');
   reads.length = 0;
   await page.evaluate(async base64 => {
     const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], { type: 'image/png' }));
@@ -40,6 +41,8 @@ module.exports = async function checkTeenPattiLive(page, file, reads, waitFor, c
     window.showTestHand = scene;
   }, fs.readFileSync(path.join(__dirname, 'fixtures/teenpatti-screen.png')).toString('base64'));
   const startedAt = Date.now();
+  await page.locator('#settingsBtn').click();
+  await page.locator('#tabRecorder').click();
   await page.locator('#screenStart').click();
   await page.waitForFunction(() => !document.querySelector('#screenTeenConfirm').disabled);
   await page.locator('#screenTeenConfirm').click();
@@ -77,7 +80,8 @@ module.exports = async function checkTeenPattiLive(page, file, reads, waitFor, c
   assert.equal(entries().length, 1, 'reload and a fresh sharing stream cannot duplicate the settled hand');
   assert.deepEqual(entries()[0], saved, 'reload preserves full hand and metadata');
   const downloaded = page.waitForEvent('download');
-  await page.locator('#optionsToggle').click();
+  await page.locator('#settingsBtn').click();
+  await page.locator('#tabSettings').click();
   await page.locator('#export').click();
   await page.keyboard.press('Escape');
   const chunks = [];

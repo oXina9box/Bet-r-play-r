@@ -4,11 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { validate } = require('../js/data');
 module.exports = async function checkKickoffLive(page, file, reads, waitFor, checkReloadedResult) {
-  await page.locator('#optionsToggle').click();
+  await page.locator('#settingsBtn').click();
+  await page.locator('#tabSettings').click();
   await page.locator('#resetAll').click();
   await page.waitForFunction(() => document.querySelector('#sessionInfo').textContent.includes('0 rolls'));
   await page.keyboard.press('Escape');
-  await page.locator('#games [data-v="kickoff"]').click();
+  await page.locator('#games').selectOption('kickoff');
   reads.length = 0;
   await page.evaluate(async base64 => {
     const bitmap = await createImageBitmap(new Blob([Uint8Array.from(atob(base64), c => c.charCodeAt(0))], { type: 'image/png' }));
@@ -34,6 +35,8 @@ module.exports = async function checkKickoffLive(page, file, reads, waitFor, che
     window.showTestKickoff = scene;
   }, fs.readFileSync(path.join(__dirname, 'fixtures/kickoff-screen.png')).toString('base64'));
   const startedAt = Date.now();
+  await page.locator('#settingsBtn').click();
+  await page.locator('#tabRecorder').click();
   await page.locator('#screenStart').click();
   await waitFor(() => reads.filter(batch => batch.some(r => r.id === 'betA')).length >= 2, 'Kickoff stakes not read twice');
   await page.waitForFunction(() => document.querySelector('#screenStatus').textContent.includes('Waiting for a completed result banner'));
@@ -65,6 +68,7 @@ module.exports = async function checkKickoffLive(page, file, reads, waitFor, che
   await checkReloadedResult(page, 'kickoff');
   assert.equal(entries().length, 1, 'reload and a fresh sharing stream cannot duplicate the settled roll');
   assert.deepEqual(entries()[0], saved, 'reload preserves dice and metadata');
+  await page.keyboard.press('Escape');
   await page.locator('#scoreHit').click();
   await waitFor(() => entries()[0].scoreHit === true, 'Score hit mark not saved');
   assert.equal(entries().length, 1);
@@ -78,7 +82,8 @@ module.exports = async function checkKickoffLive(page, file, reads, waitFor, che
   assert.match(await page.locator('#strip').textContent(), /SCORE/);
   assert.match(await page.locator('#drawSignal').textContent(), /WAIT DRAW/);
   const downloaded = page.waitForEvent('download');
-  await page.locator('#optionsToggle').click();
+  await page.locator('#settingsBtn').click();
+  await page.locator('#tabSettings').click();
   await page.locator('#export').click();
   await page.keyboard.press('Escape');
   const chunks = [];
