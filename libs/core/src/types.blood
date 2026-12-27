@@ -1,0 +1,112 @@
+namespace betr.core
+
+@derive(Copy, Eq)
+pub enum GameId { SicBo, TeenPatti, Baccarat, Kickoff }
+
+@derive(Copy, Eq)
+pub enum Side { A, B }
+
+@derive(Copy, Eq)
+pub enum ResultSide { A, B, Tie }
+
+@derive(Copy, Eq)
+pub enum Progression { Double, PlusOne, Fib, FibLadder, FibClimber }
+
+@derive(Copy, Eq)
+pub enum EntryMode { Cards, Quick }
+
+@derive(Copy, Eq)
+pub enum CardOrder { Grouped, Alternating }
+
+pub enum Raw {
+    Dice(Vec<u8>)
+    Cards { cards: Vec<str>, order: CardOrder }
+    Winner(ResultSide)
+    SicBoWinner { w: ResultSide, total: u8 }
+}
+
+@derive(Copy)
+pub struct Config {
+    pub n: u8
+    pub prog: Progression
+    pub unit: f64
+    pub payout: f64
+    pub wait_bust: u8
+    pub wait_win: u8
+    pub wait_bet: u8
+    pub recovery: u8
+    pub fib_drop: u8
+    pub fib_bank: Option<u8>
+    pub entry_mode: Option<EntryMode>
+    pub target_profit: Option<f64>
+}
+
+pub struct ScreenEntry {
+    pub round: str
+    pub captured_at: f64
+    pub confidence: f64
+    pub result: str
+}
+
+pub struct WagerBet {
+    pub market: str
+    pub amount: f64
+}
+
+pub enum Wager {
+    Unknown
+    Observed { currency: str, bets: Vec<WagerBet> }
+}
+
+pub struct Entry {
+    pub t: f64
+    pub s: str
+    pub raw: Raw
+    pub cfg: Config
+    pub nb: Option<bool>
+    pub screen: Option<ScreenEntry>
+    pub wager: Option<Wager>
+    pub score_hit: Option<bool>
+    pub manual_amount: Option<f64>
+}
+
+pub struct MissedRoll {
+    pub id: str
+    pub detected_at: u64
+    pub prompt_at: u64
+    pub deadline: u64
+}
+
+pub struct Session {
+    pub id: str
+    pub start: f64
+    pub ended_at: Option<f64>
+    pub end_reason: Option<str>
+    pub missed_roll: Option<MissedRoll>
+}
+
+pub struct Book {
+    pub cfg: Config
+    pub sessions: Vec<Session>
+    pub entries: Vec<Entry>
+}
+
+pub struct Site {
+    pub id: str
+    pub name: str
+}
+
+pub struct Cur {
+    pub site: str
+    pub game: GameId
+}
+
+pub struct Data {
+    pub v: u8
+    pub sites: Vec<Site>
+    pub cur: Cur
+    pub books: Map<str, Book>
+    pub audio_feedback: bool
+    pub voice_entry: bool
+    pub saved_at: f64
+}

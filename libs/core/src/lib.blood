@@ -1,3 +1,0 @@
-namespace betr.core
-
-pub fn placeholder() -> u64 { 0u64 }
