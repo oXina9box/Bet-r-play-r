@@ -14,7 +14,8 @@
       return match ? { side: match[1] ? 'B' : match[2] ? null : 'A' } : null;
     }
     if (game === 'kickoff') {
-      return /^(RED|BLUE|DRAW)$/.test(value) ? { side: value === 'RED' ? 'A' : value === 'BLUE' ? 'B' : null } : null;
+      const match = /^(?:(RED|BLUE)(?: WINS?)?|(DRAW|TIE))$/.exec(value);
+      return match ? { side: match[1] === 'RED' ? 'A' : match[1] === 'BLUE' ? 'B' : null } : null;
     }
     if (game !== 'sicbo') return null;
     const match = /^(BIG|SMALL|(?:ANY ?)?TRIPLE)(?: ?(\d{1,2}))?$/.exec(value);

@@ -150,13 +150,15 @@
     return Object.fromEntries(results.map(r => [r.id, r]));
   }
   function image(id, source, rect, mode = 'text', scale = 3) {
-    const c = crop(source, rect, scale);
-    if (id === 'result' || id === 'resultTight' || id === 'resultSoft' || id === 'resultBright' || mode === 'rank') {
+    const capped = Math.max(1, Math.min(scale, 900 / Math.max(1, rect[2], rect[3])));
+    const c = crop(source, rect, capped);
+    if (id === 'result' || id === 'resultTight' || id === 'resultSoft' || id === 'resultBright' || id === 'resultCenter' || mode === 'rank') {
       const ctx = c.getContext('2d'), pixels = rgba(c);
       for (let i = 0; i < pixels.data.length; i += 4) {
         const r = pixels.data[i], g = pixels.data[i + 1], b = pixels.data[i + 2];
         const ink = mode === 'rank' ? Math.max(r, g, b) < 110 || (r > g * 1.6 && r > b * 1.6 && r > 80 && g < 140)
-          : Math.min(r, g, b) > (id === 'resultBright' ? 240 : id === 'resultSoft' ? 180 : 208);
+          : id === 'resultSoft' ? (.299 * r + .587 * g + .114 * b) > 175
+          : Math.min(r, g, b) > (id === 'resultBright' ? 240 : 208);
         const value = ink ? 0 : 255;
         pixels.data[i] = value; pixels.data[i + 1] = value; pixels.data[i + 2] = value;
       }
@@ -348,8 +350,36 @@
     return { message: failures.find(Boolean), failures, readings: { history: histories[0], histories }, wager };
   }
 
+  function parseSicBoWatch(text, vision) {
+    const exact = vision.parseResult('sicbo', text);
+    if (exact) return exact;
+    const value = typeof text === 'string' ? text.trim().toUpperCase().replace(/\s+/g, ' ') : '';
+    const embedded = /\b(BIG|SMALL|(?:ANY ?)?TRIPLE)\s*(\d{1,2})\b/.exec(value);
+    if (embedded) {
+      const parsed = vision.parseResult('sicbo', `${embedded[1]} ${embedded[2]}`);
+      if (parsed) return parsed;
+    }
+    const rev = /\b(\d{1,2})\s*(BIG|SMALL|(?:ANY ?)?TRIPLE)\b/.exec(value);
+    if (rev) {
+      const parsed = vision.parseResult('sicbo', `${rev[2]} ${rev[1]}`);
+      if (parsed) return parsed;
+    }
+    if (/\b(?:ANY ?)?TRIPLE\b/.test(value) && !/30:1|160:1|LOSES/.test(value)) return { side: null, triple: true };
+    const hist = vision.parseSicBoHistory(value);
+    if (hist) {
+      const triple = hist.dice[0] === hist.dice[1] && hist.dice[1] === hist.dice[2];
+      return { side: triple ? null : hist.total >= 11 ? 'A' : 'B', total: hist.total, ...(triple ? { triple: true } : {}), dice: hist.dice };
+    }
+    const num = /^([3-9]|1[0-8])$/.exec(value);
+    if (num) {
+      const total = Number(num[1]);
+      return { side: total >= 11 ? 'A' : 'B', total };
+    }
+    return null;
+  }
+
   async function readFrame(frame, gameId, overrides = {}) {
-    if (gameId === 'sicbo') return readSicBoFrame(frame, overrides.profile || null, overrides);
+    if (gameId === 'sicbo' && overrides.source !== 'winner') return readSicBoFrame(frame, overrides.profile || null, overrides);
     const vision = root.ScreenVision;
     const area = overrides.table ? absolute([0, 0, frame.width, frame.height], overrides.table) : detectTable(frame, gameId);
     if (!area) throw new Error('Game table not found. Show the whole game or adjust its region.');
@@ -370,7 +400,14 @@
         return { area, observation: null, hasResult: false, phase: false };
       }
     }
-    const requests = fast ? [image('resultTight', frame, resultBox), image('resultSoft', frame, resultBox)] : [image('result', frame, resultBox), image('resultTight', frame, resultBox), image('resultSoft', frame, resultBox), image('resultRaw', frame, resultBox)];
+    const sicboWatch = gameId === 'sicbo' && overrides.source === 'winner';
+    const ocrMode = sicboWatch && resultBox[3] > resultBox[2] * 0.35 ? 'block' : 'text';
+    const requests = fast ? [image('resultTight', frame, resultBox), image('resultSoft', frame, resultBox)]
+      : [image('result', frame, resultBox, ocrMode), image('resultTight', frame, resultBox, ocrMode), image('resultSoft', frame, resultBox, ocrMode), image('resultRaw', frame, resultBox, ocrMode)];
+    if (sicboWatch && resultBox[3] > resultBox[2] * 0.35) {
+      const centerBox = [resultBox[0], resultBox[1] + resultBox[3] * 0.32, resultBox[2], resultBox[3] * 0.36];
+      requests.push(image('resultCenter', frame, centerBox, 'text'));
+    }
     // Identical thresholded crops supply the same evidence. Avoid a second OCR pass.
     if (fast && requests[0].png === requests[1].png) requests.pop();
     if (fast && overrides.watchBanner) requests.push(image('resultBright', frame, resultBox));
@@ -390,14 +427,43 @@
         }
       } catch (err) { if (!teenLive) throw err; }
     }
-    const valid = [result.result, result.resultTight, result.resultSoft, result.resultBright, result.resultRaw].filter(r => r && vision.parseResult(gameId, r.text));
-    if (new Set(valid.map(r => JSON.stringify(vision.parseResult(gameId, r.text)))).size > 1) return { observation: null, area, round, phaseReading, hasResult: null, message: 'Result reads disagree; waiting' };
-    const resultRead = valid.sort((a, b) => b.confidence - a.confidence)[0] || result.result || result.resultTight;
-    const parsed = badge ? vision.parseResult(gameId, resultRead.text) : null;
+    const parseResultText = text => (gameId === 'sicbo' && overrides.source === 'winner') ? parseSicBoWatch(text, vision) : vision.parseResult(gameId, text);
+    const valid = [result.result, result.resultTight, result.resultSoft, result.resultBright, result.resultCenter, result.resultRaw].filter(r => r && parseResultText(r.text));
+    let chosenValid = valid;
+    if (overrides.source === 'winner' && valid.length > 1) {
+      const explicit = valid.filter(r => /[A-Z]/.test(String(r.text || '').toUpperCase()));
+      const pool = explicit.length ? explicit : valid;
+      const counts = new Map();
+      for (const r of pool) {
+        const k = JSON.stringify(parseResultText(r.text));
+        const list = counts.get(k) || []; list.push(r); counts.set(k, list);
+      }
+      const ranked = [...counts.values()].sort((a, b) => b.length - a.length || Math.max(...b.map(x => x.confidence)) - Math.max(...a.map(x => x.confidence)));
+      if (ranked.length === 1 || ranked[0].length >= 2) chosenValid = ranked[0];
+    }
+    if (new Set(chosenValid.map(r => JSON.stringify(parseResultText(r.text)))).size > 1) return { observation: null, area, round, phaseReading, hasResult: null, message: 'Result reads disagree; waiting' };
+    const resultRead = chosenValid.sort((a, b) => b.confidence - a.confidence)[0] || result.result || result.resultTight;
+    let parsed = badge ? parseResultText(resultRead.text) : null;
+    if (sicboWatch && parsed && !/[A-Z]/.test(String(resultRead.text || '').toUpperCase()) && chosenValid.length < 2) parsed = null;
+    let diceFallback = null;
+    if (!parsed && gameId === 'sicbo' && overrides.source === 'winner') {
+      const roll = vision.readDice(rgba(crop(frame, resultBox)), 3);
+      if (roll) {
+        const total = roll.dice[0] + roll.dice[1] + roll.dice[2];
+        const triple = roll.dice[0] === roll.dice[1] && roll.dice[1] === roll.dice[2];
+        parsed = { side: triple ? null : total >= 11 ? 'A' : 'B', total, ...(triple ? { triple: true } : {}), dice: roll.dice };
+        diceFallback = { text: `${triple ? 'TRIPLE' : total >= 11 ? 'BIG' : 'SMALL'} ${total}`, confidence: roll.confidence };
+      }
+    }
     if (!parsed) return { observation: null, area, round, wager, phase, phaseReading, hasResult: teenLive && valid.length ? true : teenLive && badge ? null : false, message: teenLive ? (phase ? 'Betting phase detected' : 'Result badge or text unclear; waiting') : 'Waiting for a completed result banner' };
     if (wager.status === 'observed' && wager.bets.every(b => b.amount === 0)) wager = { status: 'unknown' };
-    let confidence = resultRead.confidence, raw;
-    if (gameId === 'sicbo') {
+    let confidence = diceFallback ? diceFallback.confidence : resultRead.confidence, raw;
+    if (overrides.source === 'winner' && !diceFallback && chosenValid.length >= 2) confidence = Math.max(confidence, 92);
+    if (fast || gameId === 'baccarat' || ((gameId === 'sicbo' || gameId === 'kickoff') && overrides.source === 'winner')) {
+      raw = gameId === 'sicbo'
+        ? (parsed.dice ? parsed.dice : { w: parsed.triple ? 'T' : parsed.side, ...(parsed.total !== undefined ? { total: parsed.total } : {}) })
+        : { w: parsed.side || 'T' };
+    } else if (gameId === 'sicbo') {
       const roll = vision.readDice(rgba(crop(frame, region('dice'))), 3);
       if (!roll) return { observation: null, area, round, wager, hasResult: true, message: 'Dice unclear; waiting for a clean roll' };
       raw = roll.dice; confidence = Math.min(confidence, roll.confidence);
@@ -406,8 +472,6 @@
       const blue = vision.readDieRegion(rgba(crop(frame, region('blue'))));
       if (!red || !blue) return { observation: null, area, round, wager, hasResult: true, message: 'Dice unclear; adjust red and blue die regions' };
       raw = [red.value, blue.value]; confidence = Math.min(confidence, red.confidence, blue.confidence);
-    } else if (fast || gameId === 'baccarat') {
-      raw = { w: parsed.side || 'T' };
     } else {
       const rawHand = crop(frame, region('cards'));
       const hp = rgba(rawHand); let handPeak = 0;
@@ -440,7 +504,12 @@
       if (new Set(cards).size !== 6) return { observation: null, area, round, wager, phase, phaseReading, hasResult: true, message: 'Duplicate card reading; nothing recorded' };
       raw = { c: cards }; // Cards are grouped by player, unlike manual alternating entry.
     }
-    return { area, round, phase, phaseReading, hasResult: true, observation: { round, raw, result: parsed, resultText: resultRead.text, confidence, wager, ...(fast || gameId === 'baccarat' ? { source: 'winner' } : {}) } };
+    const obsResult = parsed.dice ? { side: parsed.side, total: parsed.total, ...(parsed.triple ? { triple: true } : {}) } : parsed;
+    const obsText = diceFallback ? diceFallback.text
+      : (gameId === 'sicbo' && overrides.source === 'winner') ? `${parsed.triple ? 'TRIPLE' : parsed.side === 'A' ? 'BIG' : 'SMALL'}${parsed.total !== undefined ? ' ' + parsed.total : ''}`
+      : String(resultRead.text || '').trim().slice(0, 100);
+    const isWinnerSource = fast || gameId === 'baccarat' || ((gameId === 'sicbo' || gameId === 'kickoff') && overrides.source === 'winner' && !parsed.dice);
+    return { area, round, phase, phaseReading, hasResult: true, observation: { round, raw, result: obsResult, resultText: obsText, confidence, wager, ...(isWinnerSource ? { source: 'winner' } : {}) } };
   }
 
   function init({ getContext, record, rollDetected = () => {}, readingStatus = () => {} }) {
@@ -457,16 +526,52 @@
     let captureCheck = null, checkAfter = 0;
     let shareConfirmed = false;
     let teenConfig = {}, teenClock = null, teenPending = null, teenConfirmed = false, teenDrawn = new Set();
-    let banner = null, clearSince = null;
+    let banner = null, clearSince = null, bannerArmed = false, bannerRound = null;
+    let rotation = 0;
+    try { const r = Number(localStorage.getItem('betrplayr.screen.rotation')); if ([0, 90, 180, 270].includes(r)) rotation = r; } catch {}
+    const rotatedSize = v => (rotation === 90 || rotation === 270) ? [v.videoHeight, v.videoWidth] : [v.videoWidth, v.videoHeight];
+    function captureVideo(v, target = null) {
+      const vw = v.videoWidth, vh = v.videoHeight;
+      const [w, h] = rotatedSize(v);
+      const out = target && target.width === w && target.height === h ? target : canvas(w, h);
+      const ctx = out.getContext('2d');
+      ctx.save();
+      if (rotation === 90) { ctx.translate(vh, 0); ctx.rotate(Math.PI / 2); }
+      else if (rotation === 180) { ctx.translate(vw, vh); ctx.rotate(Math.PI); }
+      else if (rotation === 270) { ctx.translate(0, vw); ctx.rotate(-Math.PI / 2); }
+      ctx.drawImage(v, 0, 0);
+      ctx.restore();
+      return out;
+    }
+    function syncRotateButtons() {
+      const label = rotation ? `Rotate (${rotation}°)` : 'Rotate 90°';
+      if ($('screenRotate')) $('screenRotate').textContent = label;
+      if ($('screenAreaRotate')) $('screenAreaRotate').textContent = label;
+    }
+    function rotateStream() {
+      rotation = (rotation + 90) % 360;
+      try { localStorage.setItem('betrplayr.screen.rotation', String(rotation)); } catch {}
+      syncRotateButtons();
+      if (!video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
+      monitorFrame = null;
+      frame = captureVideo(video); frameAt = Date.now();
+      dimensions = `${frame.width}x${frame.height}`;
+      if (selecting) { selectionDrag = null; selectionEnd = null; paintSelection(); }
+      else {
+        pauseReading(); banner = null;
+        if (sicbo()) $('screenSourceLabel').textContent = `${stream?.getVideoTracks()[0]?.label || 'Shared screen'} · ${frame.width}×${frame.height}`;
+        paint(); resumeReading();
+      }
+    }
     const teenKey = () => `${savedKey()}.teen`;
     function saveTeen() { try { localStorage.setItem(teenKey(), JSON.stringify(teenConfig)); } catch { status.textContent = 'Calibration kept for this session; browser storage unavailable'; } }
     const sameSlots = (a, b) => a && b && a.length === b.length && a.every((slot, i) => slot.length === b[i].length && slot.reduce((sum, value, j) => sum + Math.abs(value - b[i][j]), 0) / slot.length <= .65);
-    function captureProblem(message) {
+    function captureProblem(message, indicator = 'History not readable') {
       if (captureCheck) $('screenSourceDetails').open = true;
       captureCheck = null;
       $('screenSyncStart').disabled = true;
       $('screenCaptureIndicator').dataset.active = 'false';
-      $('screenCaptureIndicator').textContent = 'History not readable';
+      $('screenCaptureIndicator').textContent = indicator;
       $('screenHistoryStatus').textContent = message;
       $('screenHistoryStatus').dataset.status = 'waiting';
       status.textContent = message;
@@ -499,17 +604,23 @@
       return decision;
     }
     function monitor() {
-      if (!stream || !sicbo()) return;
+      if (!stream || !sicbo() || banner) return;
       monitorTimer = setTimeout(monitor, 250);
       if (drag || selectionDrag || !video || video.readyState < 2 || !video.videoWidth || !video.videoHeight) return;
-      const width = video.videoWidth, height = video.videoHeight;
-      if (!monitorFrame || monitorFrame.width !== width || monitorFrame.height !== height) monitorFrame = canvas(width, height);
-      monitorFrame.getContext('2d').drawImage(video, 0, 0);
+      const [width, height] = rotatedSize(video);
+      monitorFrame = captureVideo(video, monitorFrame);
       frame = monitorFrame; frameAt = Date.now();
       if (selecting) { paintSelection(); return; }
       if (selectedRoll) { paint(); return; }
       paint();
-      if (!root.SicBoRegions.complete(profile)) { captureProblem('Select history and all three roll boxes.'); return; }
+      if (!root.SicBoRegions.complete(profile)) {
+        const missing = root.SicBoRegions.rollKeys.filter(k => !profile?.rolls?.[k]);
+        const msg = !profile?.regions?.history
+          ? 'Select history and all three roll boxes.'
+          : `Mark remaining roll box${missing.length === 1 ? '' : 'es'}: ${missing.map(k => rollLabels[k]).join(', ')}.`;
+        captureProblem(msg, 'Setup incomplete');
+        return;
+      }
       if (!root.SicBoRegions.matches(profile, width, height)) { captureProblem('Shared screen size changed. Recalibrate history and roll boxes.'); return; }
       const slots = historySlots(monitorFrame);
       if (!slots) { captureProblem('History area is blank or incomplete. Redraw around the visible total and three dice; keep two older columns in view.'); return; }
@@ -579,12 +690,13 @@
       shareConfirmed = false;
       readingStatus(null);
       selecting = false; selectionDrag = null; selectionEnd = null; drag = null; selectedRoll = null; rollDrag = null; rollEnd = null;
+      syncRollButtons();
       if (areaDialog.open) areaDialog.close();
       generation++; clearTimeout(timer); timer = null;
       const priorStream = stream; stream = null;
       if (priorStream) priorStream.getTracks().forEach(t => t.stop());
-      video = null; bound = null; tested = null; tracker.reset(); wagerState = { stable: {}, candidate: null }; roundClock = null; teenClock = null;
-      banner = null; clearSince = null;
+      video = null; bound = null; tested = null; tracker.reset(); wagerState = { stable: {}, candidate: null }; roundClock = null; teenClock = null; teenPending = null;
+      banner = null; clearSince = null; bannerArmed = false; bannerRound = null;
       teenConfirmed = false; teenDrawn = new Set(); $('screenTeenConfirm').disabled = true;
       $('screenStart').disabled = false; $('screenStop').disabled = true; $('screenSave').disabled = true;
       $('screenSyncStart').disabled = true;
@@ -604,18 +716,23 @@
         ...wagerFields(g)];
       $('screenField').innerHTML = names.map(([v, label]) => `<option value="${v}">${label}</option>`).join('');
       loadLayout();
-      $('screenSicBoCalibration').hidden = g !== 'sicbo';
+      $('screenSicBoCalibration').hidden = true;
       $('screenTeenCalibration').hidden = g !== 'teenpatti';
-      $('screenSelectArea').hidden = g === 'sicbo';
-      const cardGame = g === 'teenpatti' || g === 'baccarat';
-      $('screenSelectArea').textContent = cardGame ? 'Watch winner' : 'Draw whole table';
-      $('screenWholeTable').hidden = !cardGame;
-      $('screenStart').textContent = g === 'sicbo' ? 'Share screen' : 'Start';
-      $('screenSyncStart').hidden = g !== 'sicbo';
+      $('screenSelectArea').hidden = false;
+      $('screenSelectArea').textContent = 'Watch winner';
+      $('screenWholeTable').hidden = g === 'sicbo';
+      $('screenStart').textContent = 'Start';
+      $('screenSyncStart').hidden = true;
     }
     const rollNames = { newest: 'Newest', previous: 'Previous', twoBack: 'TwoBack' };
+    const rollLabels = { newest: 'Newest', previous: 'Previous', twoBack: 'Two Back' };
     const historyPreview = $('screenHistoryCalibrationPreview');
     let selectedRoll = null, rollDrag = null, rollEnd = null;
+    function syncRollButtons() {
+      document.querySelectorAll('[data-screen-roll]').forEach(button => {
+        button.setAttribute('aria-pressed', String(button.dataset.screenRoll === selectedRoll));
+      });
+    }
     function updateRollStatuses(result) {
       root.SicBoRegions.rollKeys.forEach((key, i) => {
         const h = result.readings.histories?.[i];
@@ -623,22 +740,30 @@
       });
     }
     function paintHistory(box) {
-      historyPreview.width = Math.max(1, Math.round(box[2])); historyPreview.height = Math.max(1, Math.round(box[3]));
-      const ctx = historyPreview.getContext('2d'); ctx.drawImage(frame, ...box, 0, 0, historyPreview.width, historyPreview.height);
+      const w = Math.max(1, Math.round(box[2])), h = Math.max(1, Math.round(box[3]));
+      historyPreview.width = w; historyPreview.height = h;
+      const availW = Math.max(1, historyPreview.parentElement?.clientWidth || 760);
+      const maxH = Math.min(360, Math.max(180, Math.round((window.innerHeight || 800) * 0.42)));
+      const scale = Math.min(availW / w, maxH / h);
+      historyPreview.style.width = `${Math.max(1, Math.round(w * scale))}px`;
+      historyPreview.style.aspectRatio = `${w} / ${h}`;
+      const ctx = historyPreview.getContext('2d'); ctx.drawImage(frame, ...box, 0, 0, w, h);
+      const line = Math.max(1, 2 / Math.max(1, scale));
       for (const key of root.SicBoRegions.rollKeys) {
         const r = profile.rolls[key], target = $(`screenRoll${rollNames[key]}Preview`);
         if (!r) { target.getContext('2d').clearRect(0, 0, target.width, target.height); continue; }
         const rect = root.SicBoRegions.pixels(r, frame.width, frame.height);
         target.width = Math.max(1, Math.round(rect[2])); target.height = Math.max(1, Math.round(rect[3]));
         target.getContext('2d').drawImage(frame, ...rect, 0, 0, target.width, target.height);
-        ctx.strokeStyle = '#52f2a8'; ctx.lineWidth = 2; ctx.strokeRect(rect[0] - box[0], rect[1] - box[1], rect[2], rect[3]);
+        ctx.strokeStyle = '#52f2a8'; ctx.lineWidth = line; ctx.strokeRect(rect[0] - box[0], rect[1] - box[1], rect[2], rect[3]);
       }
-      if (rollDrag && rollEnd) { ctx.strokeStyle = '#fff'; ctx.lineWidth = 2; ctx.strokeRect(...selectionRect(rollDrag, rollEnd)); }
+      if (rollDrag && rollEnd) { ctx.strokeStyle = '#fff'; ctx.lineWidth = line; ctx.strokeRect(...selectionRect(rollDrag, rollEnd)); }
     }
     document.querySelectorAll('[data-screen-roll]').forEach(button => button.onclick = () => {
       if (!frame || !root.SicBoRegions.matches(profile, frame.width, frame.height) || !profile.regions.history) { status.textContent = 'Select history first'; return; }
       if (synced && historyTracker?.pending()) { status.textContent = 'History recovery pending. Stop before changing boxes.'; return; }
       pauseReading(); selectedRoll = button.dataset.screenRoll; rollDrag = null; rollEnd = null;
+      syncRollButtons();
       $(`screenRoll${rollNames[selectedRoll]}Status`).textContent = 'Drag this roll on the history preview';
     });
     historyPreview.onpointerdown = e => {
@@ -654,16 +779,16 @@
       try {
         if (!normalized) throw new TypeError('Drag a larger roll box');
         profile = root.SicBoRegions.update(profile, selectedRoll, normalized, frame.width, frame.height);
-        $(`screenRoll${rollNames[selectedRoll]}Status`).textContent = 'Checking…';
-        selectedRoll = null; saveProfile(); resetConsensus(); paint(); resumeReading();
+        $(`screenRoll${rollNames[selectedRoll]}Status`).textContent = root.SicBoRegions.complete(profile) ? 'Checking…' : 'Saved';
+        selectedRoll = null; syncRollButtons(); saveProfile(); resetConsensus(); paint(); resumeReading();
       } catch (err) { $(`screenRoll${rollNames[selectedRoll]}Status`).textContent = err.message; paint(); }
     };
     function paint() {
       if (!frame) return;
       if (preview.width !== frame.width || preview.height !== frame.height) { preview.width = frame.width; preview.height = frame.height; }
       const ctx = preview.getContext('2d');
-      if (!sicbo() || $('screenDetails').open) ctx.drawImage(frame, 0, 0);
-      if (sicbo()) {
+      if (!sicbo() || banner || $('screenDetails').open) ctx.drawImage(frame, 0, 0);
+      if (sicbo() && !banner) {
         const source = $('screenSourcePreview'), sourceContext = source.getContext('2d');
         source.width = Math.min(frame.width, 640); source.height = Math.max(1, Math.round(frame.height * source.width / frame.width));
         sourceContext.drawImage(frame, 0, 0, source.width, source.height);
@@ -681,6 +806,13 @@
           paintHistory(box);
         }
         return;
+      }
+      if (sicbo() && banner && root.SicBoRegions.matches(profile, frame.width, frame.height) && profile.regions.history) {
+        const box = root.SicBoRegions.pixels(profile.regions.history, frame.width, frame.height);
+        const target = $('screenHistoryPreview');
+        target.width = Math.max(1, Math.round(box[2])); target.height = Math.max(1, Math.round(box[3]));
+        target.getContext('2d').drawImage(frame, ...box, 0, 0, target.width, target.height);
+        paintHistory(box);
       }
       if (!area) return;
       if (getContext().game.id === 'teenpatti') {
@@ -712,7 +844,7 @@
       }
       busyGeneration = token;
       try {
-        if (context.game.id === 'sicbo') {
+        if (context.game.id === 'sicbo' && !banner) {
           const captured = frame, at = frameAt || Date.now(), number = ++frameNumber;
           paint();
           const slots = historySlots(captured);
@@ -765,7 +897,8 @@
           : teen ? { ...overrides, source: teenConfig.source === 'winner' ? 'winner' : 'cards', phaseText: phrase } : overrides;
         const result = await readFrame(frame, context.game.id, layout);
         if (token !== generation) return;
-        if ((teen || banner) && (!video || video.videoWidth !== frame.width || video.videoHeight !== frame.height)) { stop('Capture size changed. Recalibrate the reading areas.'); return; }
+        const [vw, vh] = video ? rotatedSize(video) : [0, 0];
+        if ((teen || banner) && (!video || vw !== frame.width || vh !== frame.height)) { stop('Capture size changed. Recalibrate the reading areas.'); return; }
         area = result.area; paint();
         if (context.game.id === 'teenpatti') {
           const observation = result.observation;
@@ -775,7 +908,37 @@
             : 'Winner: waiting';
         }
         const now = Date.now();
-        if (teen || banner) {
+        if (banner) {
+          if (!bannerArmed) {
+            clearSince = result.hasResult === false ? clearSince ?? now : null;
+            if (clearSince !== null && now - clearSince >= 1200) {
+              bannerArmed = true;
+              bannerRound = String(now);
+              tracker.reset();
+            }
+          }
+          if (!bannerArmed) {
+            status.textContent = 'Waiting for the winner banner to clear';
+          } else {
+            const observation = result.observation ? { ...result.observation, round: bannerRound } : null;
+            const decision = tracker.read(observation, { game: context.game, entries: context.entries, now });
+            status.textContent = observation ? decision.message : result.hasResult === false ? 'Waiting for the winner' : result.message || 'Result unclear; waiting';
+            if (decision.status === 'ready') {
+              if (record(decision.entry, bound)) {
+                bannerArmed = false; bannerRound = null; clearSince = null; tracker.reset();
+                status.textContent = `Recorded ${decision.entry.screen.result}`;
+              } else {
+                status.textContent = 'Winner ready; finish or clear manual entry';
+              }
+            }
+          }
+          if (context.game.id === 'teenpatti') {
+            $('screenTeenPhaseRead').textContent = 'Winner only · no pre-deal text needed';
+            $('screenTeenState').textContent = status.textContent;
+          }
+          return;
+        }
+        if (teen) {
           // A sustained clear interval substitutes for the pre-deal signal only in banner mode.
           if (banner) {
             clearSince = result.hasResult === false ? clearSince ?? now : null;
@@ -809,9 +972,9 @@
         const readWager = result.observation?.wager || result.wager;
         wagerState = root.ScreenCapture.trackWagers(wagerState, readRound, readWager, now);
         const confirmed = wagerState.stable[readRound];
-        const observation = result.observation ? { ...result.observation, round: readRound, ...(confirmed ? { wager: confirmed.wager } : {}) } : null;
+        const observation = result.observation && readRound ? { ...result.observation, round: readRound, ...(confirmed ? { wager: confirmed.wager } : {}) } : null;
         const decision = tracker.read(observation, { game: context.game, entries: context.entries });
-        status.textContent = result.message || decision.message || '';
+        status.textContent = live && !readRound ? 'Waiting for the next round' : result.message || decision.message || '';
         if (!live) {
           tested = ['pending', 'ready'].includes(decision.status) ? observation : null;
           $('screenSave').disabled = !tested || tested.confidence < 80;
@@ -823,17 +986,18 @@
         if (token === generation) { tracker.reset(); status.textContent = err.message; }
       } finally {
         if (busyGeneration === token) busyGeneration = null;
-        if (live && token === generation && stream && (!sicbo() || synced)) timer = setTimeout(tick, sicbo() ? 500 : banner || context.game.id === 'teenpatti' ? 200 : 1800);
+        if (live && token === generation && stream && (!sicbo() || banner || synced)) timer = setTimeout(tick, sicbo() && !banner ? 500 : banner || context.game.id === 'teenpatti' ? 200 : 1800);
       }
     }
     function tick() {
       if (selecting || drag) return;
       if (!video || video.readyState < 2) { timer = setTimeout(tick, 1000); return; }
-      if (video.videoWidth < 400) { stop('Shared image too small; select the casino tab or window'); return; }
-      const size = `${video.videoWidth}x${video.videoHeight}`;
-      if (dimensions && size !== dimensions && !sicbo()) { stop('Capture size changed. Show the whole game and click Start again.'); return; }
+      const [vw, vh] = rotatedSize(video);
+      if (vw < 400) { stop('Shared image too small; select the casino tab or window'); return; }
+      const size = `${vw}x${vh}`;
+      if (dimensions && size !== dimensions && !(sicbo() && !banner)) { stop('Capture size changed. Show the whole game and click Start again.'); return; }
       dimensions = size;
-      frame = canvas(video.videoWidth, video.videoHeight); frame.getContext('2d').drawImage(video, 0, 0);
+      frame = captureVideo(video);
       frameAt = Date.now();
       sample();
     }
@@ -846,7 +1010,8 @@
       try {
         const selected = await navigator.mediaDevices.getDisplayMedia({
           // Chromium defaults to a downscaled frame (1440x810 for a 1920x1080 monitor); ask for native pixels for OCR.
-          video: { frameRate: 2, width: { ideal: 4096 }, height: { ideal: 4096 } }, audio: false,
+          // Prefer monitor so multi-screen Wayland / isolated webapp (--user-data-dir) setups open on Entire Screen.
+          video: { displaySurface: 'monitor', frameRate: 2, width: { ideal: 4096 }, height: { ideal: 4096 } }, audio: false,
         });
         if (token !== generation) { selected.getTracks().forEach(t => t.stop()); return; }
         stream = selected; dimensions = ''; frame = null;
@@ -865,30 +1030,32 @@
         if (token !== generation) return;
         if (!hasSignal()) throw new Error('Shared window is blank on Wayland — choose Entire Screen or a Chromium tab.');
         if ($('optionsMenu') && !$('panelRecorder')?.hidden) root.openRecorderPanel?.();
-        $('screenStop').disabled = false; if (!sicbo()) document.body.classList.add('recording');
+        const sicboHistory = false;
+        $('screenStop').disabled = false; document.body.classList.add('recording');
         $('screenCaptureIndicator').dataset.active = 'true'; $('screenCaptureIndicator').textContent = 'Capturing';
         status.textContent = 'Reading casino screen locally…';
-        if (sicbo()) {
+        if (sicboHistory) {
           const track = selected.getVideoTracks()[0];
-          $('screenSourceLabel').textContent = `${track.label || track.getSettings?.().displaySurface || 'Shared screen'} · ${video.videoWidth}×${video.videoHeight}`;
+          const [vw, vh] = rotatedSize(video);
+          $('screenSourceLabel').textContent = `${track.label || track.getSettings?.().displaySurface || 'Shared screen'} · ${vw}×${vh}`;
           $('screenSourceDetails').open = true;
           $('screenStart').disabled = false; $('screenStart').textContent = 'Change screen';
           monitor();
-          frame = canvas(video.videoWidth, video.videoHeight); frame.getContext('2d').drawImage(video, 0, 0);
+          frame = captureVideo(video);
           frameAt = Date.now(); paint();
           $('screenSyncStart').disabled = true;
           status.textContent = 'Screen shared. Select the history section and three rolls.';
           openAreaEditor(selectArea || 'history');
         } else if (selectArea) {
-          frame = canvas(video.videoWidth, video.videoHeight); frame.getContext('2d').drawImage(video, 0, 0);
+          frame = captureVideo(video);
           frameAt = Date.now(); openAreaEditor(selectArea === true ? 'table' : selectArea);
         } else tick();
       } catch (err) { if (token === generation) stop(`Screen sharing unavailable: ${err.message}`); }
     }
-    $('screenStart').onclick = () => start();
+    $('screenStart').onclick = () => sicbo() ? openAreaEditor('banner') : start();
     $('screenSyncStart').onclick = () => {
       if (!stream || !historyTracker || !profile?.regions.history || !video || video.readyState < 2) return;
-      const captured = canvas(video.videoWidth, video.videoHeight); captured.getContext('2d').drawImage(video, 0, 0);
+      const captured = captureVideo(video);
       const at = Date.now(), slots = historySlots(captured);
       if (!slots) { status.textContent = 'Keep the newest and two older history columns visible'; return; }
       if (!synced && (!captureCheck || captureCheck.revision !== profile.revision || !sameSlots(captureCheck.slots, slots))) {
@@ -927,14 +1094,21 @@
     };
     function point(e, target = preview) {
       const r = target.getBoundingClientRect();
-      return [Math.max(0, Math.min(target.width, (e.clientX - r.left) * target.width / r.width)), Math.max(0, Math.min(target.height, (e.clientY - r.top) * target.height / r.height))];
+      let left = r.left, top = r.top, width = r.width, height = r.height;
+      if (target.width && target.height && getComputedStyle(target).objectFit === 'contain') {
+        const scale = Math.min(r.width / target.width, r.height / target.height);
+        width = target.width * scale; height = target.height * scale;
+        left = r.left + (r.width - width) / 2; top = r.top + (r.height - height) / 2;
+      }
+      if (!width || !height) return [0, 0];
+      return [Math.max(0, Math.min(target.width, (e.clientX - left) * target.width / width)), Math.max(0, Math.min(target.height, (e.clientY - top) * target.height / height))];
     }
     function pauseReading() {
       generation++; clearTimeout(timer); timer = null; tracker.reset(); resetConsensus(); teenClock = null; clearSince = null; tested = null; $('screenSave').disabled = true;
-      if (sicbo()) { synced = false; syncAt = null; document.body.classList.remove('recording'); readingStatus(null); $('screenSyncStart').textContent = 'Start synced'; }
+      if (sicbo() && !banner) { synced = false; syncAt = null; document.body.classList.remove('recording'); readingStatus(null); $('screenSyncStart').textContent = 'Start synced'; }
     }
     function resumeReading() {
-      if (stream && sicbo()) {
+      if (stream && sicbo() && !banner) {
         $('screenSyncStart').disabled = true;
         status.textContent = 'Checking the selected history numbers…';
         $('screenCaptureIndicator').dataset.active = 'false'; $('screenCaptureIndicator').textContent = 'Checking history';
@@ -947,7 +1121,7 @@
       if (areaPreview.width !== frame.width) areaPreview.width = frame.width;
       if (areaPreview.height !== frame.height) areaPreview.height = frame.height;
       const ctx = areaPreview.getContext('2d'); ctx.drawImage(frame, 0, 0);
-      const previous = sicbo() && root.SicBoRegions.matches(profile, frame.width, frame.height) ? profile.regions[selectedRegion] : null;
+      const previous = sicbo() && selectedRegion !== 'banner' && root.SicBoRegions.matches(profile, frame.width, frame.height) ? profile.regions[selectedRegion] : null;
       const box = selectionDrag && selectionEnd ? selectionRect(selectionDrag, selectionEnd)
         : previous ? root.SicBoRegions.pixels(previous, frame.width, frame.height)
           : !sicbo() && overrides.table ? absolute([0, 0, frame.width, frame.height], overrides.table) : null;
@@ -957,15 +1131,15 @@
       ctx.strokeStyle = '#52f2a8'; ctx.lineWidth = Math.max(3, frame.width / 400); ctx.strokeRect(...box);
     }
     function openAreaEditor(key = 'table') {
-      if (sicbo() && synced && historyTracker?.pending()) { status.textContent = 'History recovery pending. Let it finish, or Stop before changing the area.'; return; }
-      if (stream && video?.readyState >= 2) { frame = canvas(video.videoWidth, video.videoHeight); frame.getContext('2d').drawImage(video, 0, 0); frameAt = Date.now(); }
+      if (sicbo() && !banner && synced && historyTracker?.pending()) { status.textContent = 'History recovery pending. Let it finish, or Stop before changing the area.'; return; }
+      if (stream && video?.readyState >= 2) { frame = captureVideo(video); frameAt = Date.now(); }
       if (!frame || (key === 'banner' && !stream)) return start(key);
-      selectedRoll = null; rollDrag = null; rollEnd = null;
+      selectedRoll = null; rollDrag = null; rollEnd = null; syncRollButtons();
       selectedRegion = key;
       $('screenAreaUseSaved').hidden = !(sicbo() && key === 'history' && stream && root.SicBoRegions.complete(profile) && root.SicBoRegions.matches(profile, frame.width, frame.height));
       pauseReading(); selecting = true; selectionDrag = null; selectionEnd = null;
-      $('screenAreaHint').textContent = key === 'dice' ? 'Draw the whole dice bowl, including the green countdown.' : key === 'result' ? 'Draw the completed result banner.' : key === 'phase' ? 'Draw the exact text visible before the deal.' : key === 'history' ? 'Draw the history section containing all three rolls.' : 'Drag around the whole game video.';
-      if (key === 'banner') $('screenAreaHint').textContent = 'Draw around the changing winner text and its colored background, not a permanent player label.';
+      $('screenAreaHint').textContent = key === 'dice' ? 'Draw the whole dice bowl, including the green countdown.' : key === 'result' ? 'Draw the completed result banner.' : key === 'phase' ? 'Draw the exact text visible before the deal.' : key === 'watchHistory' ? 'Step 2/2: Draw around the history area (last, next, 3rd roll) to check for missed rolls — or Cancel to start now.' : key === 'history' ? 'Draw the history section containing all three rolls.' : 'Drag around the whole game video.';
+      if (key === 'banner') $('screenAreaHint').textContent = 'Draw around the winner banner (e.g. BIG 16, SMALL 8, PLAYER A, RED).';
       status.textContent = `Draw ${key} area`;
       paintSelection(); areaDialog.showModal();
     }
@@ -974,7 +1148,7 @@
       status.textContent = stream ? 'Reading casino screen locally…' : 'Selection canceled';
       resumeReading();
     }
-    $('screenSelectArea').onclick = () => openAreaEditor($('screenWholeTable').hidden ? 'table' : 'banner');
+    $('screenSelectArea').onclick = () => openAreaEditor('banner');
     $('screenWholeTable').onclick = () => openAreaEditor('table');
     $('screenTeenResultSelect').onclick = () => openAreaEditor(!teenConfig.phaseText && !teenConfig.phase ? 'banner' : 'result');
     $('screenTeenPhaseSelect').onclick = () => openAreaEditor('phase');
@@ -988,6 +1162,8 @@
       pauseReading(); profile = { ...profile, direction: e.target.value, revision: profile.revision + 1 }; saveProfile(); resetConsensus(); resumeReading();
     };
     $('screenAreaUseSaved').onclick = () => { shareConfirmed = true; selecting = false; areaDialog.close(); paint(); resumeReading(); };
+    if ($('screenRotate')) $('screenRotate').onclick = rotateStream;
+    if ($('screenAreaRotate')) $('screenAreaRotate').onclick = rotateStream;
     $('screenAreaCancel').onclick = cancelAreaEditor;
     areaDialog.oncancel = e => { e.preventDefault(); cancelAreaEditor(); };
     areaPreview.onpointerdown = e => {
@@ -1001,28 +1177,30 @@
       if (!selecting || !selectionDrag || !frame) return;
       const box = selectionRect(selectionDrag, point(e, areaPreview));
       selectionDrag = null; selectionEnd = null;
-      if (sicbo()) {
+      if (selectedRegion === 'banner') {
+        if (box[2] < 6 || box[3] < 6) { $('screenAreaHint').textContent = 'Draw a larger box around the winner banner.'; return; }
+        banner = [box[0] / frame.width, box[1] / frame.height, box[2] / frame.width, box[3] / frame.height];
+        area = [0, 0, frame.width, frame.height];
+        clearSince = null; bannerArmed = false; bannerRound = null; dimensions = `${frame.width}x${frame.height}`;
+        wagerState = { stable: {}, candidate: null };
+        selecting = false; areaDialog.close();
+        status.textContent = `Watching ${Math.round(box[2])}×${Math.round(box[3])} · checking winner banner`;
+        paint(); resumeReading(); return;
+      }
+      if (sicbo() || selectedRegion === 'watchHistory') {
+        const regionKey = selectedRegion === 'watchHistory' ? 'history' : selectedRegion;
         const rect = root.SicBoRegions.normalize([box[0], box[1]], [box[0] + box[2], box[1] + box[3]], frame.width, frame.height);
         if (!rect) { $('screenAreaHint').textContent = 'Drag a larger area.'; paintSelection(); return; }
-        profile = root.SicBoRegions.update(profile, selectedRegion, rect, frame.width, frame.height);
-        if (selectedRegion === 'history') {
+        profile = root.SicBoRegions.update(profile, regionKey, rect, frame.width, frame.height);
+        if (regionKey === 'history') {
           if (stream) shareConfirmed = true;
           root.SicBoRegions.rollKeys.forEach(key => { $(`screenRoll${rollNames[key]}Status`).textContent = 'Select this roll'; });
         }
         profile = { ...profile, direction: $('screenHistoryDirection').value };
         const saved = saveProfile(); resetConsensus(); wagerState = { stable: {}, candidate: null };
         selecting = false; areaDialog.close();
-        status.textContent = saved ? `${selectedRegion} area saved; waiting for a fresh round` : 'Area set for this session; browser storage unavailable';
+        status.textContent = banner ? 'Watching winner · mark Last, Next, and 3rd roll below to check for missed rolls' : saved ? `${regionKey} area saved; waiting for a fresh round` : 'Area set for this session; browser storage unavailable';
         paint(); resumeReading(); return;
-      }
-      if (selectedRegion === 'banner') {
-        if (box[2] < 6 || box[3] < 6) { $('screenAreaHint').textContent = 'Draw a larger box around the winner banner.'; return; }
-        banner = [box[0] / frame.width, box[1] / frame.height, box[2] / frame.width, box[3] / frame.height];
-        clearSince = null; dimensions = `${frame.width}x${frame.height}`;
-        wagerState = { stable: {}, candidate: null };
-        selecting = false; areaDialog.close();
-        status.textContent = `Watching ${Math.round(box[2])}×${Math.round(box[3])} · checking winner banner`;
-        resumeReading(); return;
       }
       if (getContext().game.id === 'teenpatti' && ['result', 'phase'].includes(selectedRegion)) {
         const base = overrides.table ? absolute([0, 0, frame.width, frame.height], overrides.table) : detectTable(frame, 'teenpatti');
@@ -1051,7 +1229,7 @@
       selecting = false; areaDialog.close(); $('screenDetails').open = false;
       status.textContent = 'Watch area set; reading locally…'; paint(); resumeReading();
     };
-    preview.onpointerdown = e => { if (!sicbo() && frame) { drag = point(e); preview.setPointerCapture(e.pointerId); } };
+    preview.onpointerdown = e => { if ((!sicbo() || banner) && frame) { drag = point(e); preview.setPointerCapture(e.pointerId); } };
     preview.onpointerup = e => {
       if (!drag || !frame) return;
       const start = drag;
@@ -1073,12 +1251,19 @@
       try { localStorage.removeItem(profileKey()); } catch { /* current session defaults still apply */ }
       area = frame && detectTable(frame, getContext().game.id); paint(); if (!stream) sample(false);
     };
-    fields(); $('screenStop').disabled = true; $('screenSave').disabled = true; $('screenSyncStart').disabled = true;
+    fields(); syncRotateButtons(); $('screenStop').disabled = true; $('screenSave').disabled = true; $('screenSyncStart').disabled = true;
     return { stop, refresh: fields, canSwitch() { return !teenPending; }, manual() {
-      if (!sicbo()) return;
-      if (historyTracker?.manual().status === 'blocked') return false;
-      generation++; clearTimeout(timer); pendingEntry = null; wagerState = { stable: {}, candidate: null };
-      if (stream && synced) tick();
+      if (sicbo() && !banner) {
+        if (historyTracker?.manual().status === 'blocked') return false;
+        generation++; clearTimeout(timer); timer = null; pendingEntry = null; wagerState = { stable: {}, candidate: null };
+        if (stream && synced) tick();
+        return;
+      }
+      if (!stream) return;
+      generation++; clearTimeout(timer); timer = null;
+      tracker.reset(); wagerState = { stable: {}, candidate: null };
+      teenPending = null; teenClock?.recorded(); clearSince = null; bannerArmed = false; bannerRound = null; roundClock?.recorded();
+      tick();
     } };
   }
   root.ScreenReader = { init, readFrame, readSicBoFrame, detectTable, cardBoxes, historyStep, historyColumns };

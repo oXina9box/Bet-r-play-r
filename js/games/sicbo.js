@@ -7,6 +7,11 @@
     entryName: 'Roll',
 
     outcome(dice) {
+      if (dice && !Array.isArray(dice) && dice.w) {
+        const triple = dice.w === 'T';
+        const side = triple ? (dice.total >= 11 ? 'A' : 'B') : dice.w;
+        return { side, lossAll: triple, total: dice.total ?? null, triple };
+      }
       const total = dice[0] + dice[1] + dice[2];
       const triple = dice[0] === dice[1] && dice[1] === dice[2];
       return { side: total >= 11 ? 'A' : 'B', lossAll: triple, total, triple };
@@ -37,6 +42,9 @@
     },
 
     chip(raw, o) {
+      if (raw && !Array.isArray(raw) && raw.w) {
+        return { main: o.total ?? (o.triple ? 'T' : raw.w === 'A' ? 'B' : 'S'), sub: o.triple ? 'TRP' : '', flag: o.triple ? 'T' : '' };
+      }
       return { main: o.total, sub: raw.join(''), flag: o.triple ? 'T' : '' };
     },
 
@@ -44,11 +52,15 @@
       const totals = Array(19).fill(0), faces = Array(7).fill(0);
       let odd = 0, even = 0, doubles = 0, curSide = null, curStreak = 0, maxStreak = 0, maxSide = null;
       for (const r of rows) {
-        totals[r.o.total]++;
-        r.raw.forEach((d) => faces[d]++);
-        if (r.o.total % 2) odd++; else even++;
-        const [d1, d2, d3] = r.raw;
-        if (!r.o.triple && (d1 === d2 || d2 === d3 || d1 === d3)) doubles++;
+        if (Number.isInteger(r.o.total)) {
+          totals[r.o.total]++;
+          if (r.o.total % 2) odd++; else even++;
+        }
+        if (Array.isArray(r.raw)) {
+          r.raw.forEach((d) => faces[d]++);
+          const [d1, d2, d3] = r.raw;
+          if (!r.o.triple && (d1 === d2 || d2 === d3 || d1 === d3)) doubles++;
+        }
         if (r.side === curSide) curStreak++;
         else { curSide = r.side; curStreak = 1; }
         if (curStreak > maxStreak) { maxStreak = curStreak; maxSide = curSide; }
@@ -59,6 +71,7 @@
         sinceTriple++;
       }
       const recentPairs = rows.slice(-5).filter((r) => {
+        if (!Array.isArray(r.raw)) return false;
         const [a, b, c] = r.raw;
         return !(a === b && b === c) && (a === b || b === c || a === c);
       }).length;

@@ -140,4 +140,11 @@ entry.wager = { status: 'unknown' };
 assert.deepEqual(validate(observed).books['shuff:sicbo'].entries[0].wager, { status: 'unknown' });
 entry.wager = { status: 'observed', currency: 'GC', bets: [{ market: 'TOTAL_6', amount: 20 }, { market: 'ANY_TRIPLE', amount: 10 }] };
 assert.deepEqual(validate(observed).books['shuff:sicbo'].entries[0].wager, entry.wager, 'side-market wagers survive backups');
+const withManual = fixture();
+withManual.books['shuff:sicbo'].entries[0].manualAmount = 12.5;
+assert.equal(validate(withManual).books['shuff:sicbo'].entries[0].manualAmount, 12.5, 'manual bet amount survives validation');
+for (const badManual of [-1, Infinity, NaN, '5', 1e10]) {
+  const bad = fixture(); bad.books['shuff:sicbo'].entries[0].manualAmount = badManual;
+  assert.throws(() => validate(bad));
+}
 console.log('All data tests passed');

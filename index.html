@@ -109,7 +109,7 @@
 
   <div id="optionsMenu" class="options-panel giant-popup" popover="auto" role="dialog" aria-labelledby="optionsTitle">
     <dialog id="screenAreaDialog" class="watch-dialog" aria-labelledby="screenAreaTitle" aria-describedby="screenAreaHint">
-      <div class="options-head"><h2 id="screenAreaTitle">Draw watch area</h2><button id="screenAreaUseSaved" hidden>Use saved calibration</button><button id="screenAreaCancel" autofocus>Cancel</button></div>
+      <div class="options-head"><h2 id="screenAreaTitle">Draw watch area</h2><button id="screenAreaRotate" type="button">Rotate 90°</button><button id="screenAreaUseSaved" hidden>Use saved calibration</button><button id="screenAreaCancel" autofocus>Cancel</button></div>
       <p id="screenAreaHint">Drag around the game video.</p>
       <canvas id="screenAreaPreview" width="640" height="1" aria-label="Drag a rectangle around the game video"></canvas>
     </dialog>
@@ -157,7 +157,7 @@
       <div id="panelRecorder" class="popup-panel" hidden role="tabpanel">
         <details id="recorderMenu" class="recorder-menu" open><summary style="display:none"></summary>
           <div class="recorder-panel"><div class="card screen-card">
-            <div class="screen-actions"><b>Visual recorder</b><button id="screenStart">Share screen</button><button id="screenSyncStart" hidden disabled>Start synced</button><button id="screenStop" disabled>Stop</button><button id="screenSelectArea">Draw watch area</button></div>
+            <div class="screen-actions"><b>Visual recorder</b><button id="screenStart">Share screen</button><button id="screenSyncStart" hidden disabled>Start synced</button><button id="screenStop" disabled>Stop</button><button id="screenSelectArea">Draw watch area</button><button id="screenRotate" type="button" title="Rotate captured screen 90° for vertical monitors">Rotate 90°</button></div>
             <div id="screenStatus" class="muted small" role="status" aria-live="polite">Share Entire Screen (or a Chromium tab).</div>
             <section id="screenSicBoCalibration" class="reader-calibration" aria-label="Sic Bo reading areas">
               <details id="screenSourceDetails" open>

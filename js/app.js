@@ -137,18 +137,22 @@
   const manualClaims = new Set();
   const currentBinding = () => ({ site: data.cur.site, game: data.cur.game, session: curSession().id });
   const bindingKey = b => `${b.site}:${b.game}:${b.session}`;
+  let checkSystemTimer = null;
   function renderRollRecovery() {
     const ended = data.cur.game === 'sicbo' && curSession().endedAt !== undefined;
-    const retrying = data.cur.game === 'sicbo' && ['reading', 'gap'].includes(historyReadStatus?.status);
+    const isGap = data.cur.game === 'sicbo' && historyReadStatus?.status === 'gap';
+    const retrying = data.cur.game === 'sicbo' && historyReadStatus?.status === 'reading';
     const node = $('rollRecovery');
-    const state = ended ? 'ended' : retrying ? 'reading' : 'idle';
-    node.hidden = !ended && !retrying;
+    const state = ended ? 'ended' : isGap ? 'check' : retrying ? 'reading' : 'idle';
+    node.hidden = !ended && !isGap && !retrying;
     node.dataset && (node.dataset.state = state);
     document.body?.setAttribute?.('data-recovery', state);
+    clearTimeout(checkSystemTimer);
     if (ended) $('rollRecoveryMessage').textContent = 'Session ended. History saved as-is. Start a new session to continue.';
-    else if (retrying) $('rollRecoveryMessage').textContent = historyReadStatus.status === 'gap'
-      ? 'Unresolved roll moved outside the visible history. Later rolls are held.'
-      : 'Reading history — retrying unresolved results in order.';
+    else if (isGap) {
+      $('rollRecoveryMessage').textContent = 'Check system';
+      checkSystemTimer = setTimeout(() => { if (historyReadStatus?.status === 'gap') { historyReadStatus = null; renderRollRecovery(); } }, 6000);
+    } else if (retrying) $('rollRecoveryMessage').textContent = 'Reading history — retrying unresolved results in order.';
     $('rollRecoveryCountdown').textContent = '';
   }
   function detectMissedRoll(round, bound) {
@@ -239,13 +243,19 @@
     if (data.cur.game === 'sicbo' && curSession().endedAt !== undefined) return toast('Session ended. Start a new session to continue.');
     const res = game().input(pending, key, book().cfg);
     if (!res) return;
+    const prevPending = pending;
+    if (res.error) toast(res.error);
+    if (res.commit && !commit(res.commit)) {
+      pending = prevPending;
+      if (data.cur.game === 'sicbo' && pending.dice?.length) manualClaims.add(bindingKey(currentBinding()));
+      render();
+      return;
+    }
     pending = res.pending;
     if (data.cur.game === 'sicbo') {
       if (pending.dice?.length) manualClaims.add(bindingKey(currentBinding()));
       else manualClaims.delete(bindingKey(currentBinding()));
     }
-    if (res.error) toast(res.error);
-    if (res.commit) commit(res.commit);
     render();
   }
 
@@ -258,7 +268,8 @@
     const b = book();
     const last = b.entries[b.entries.length - 1];
     if (last && last.s === curSession().id) {
-      b.entries.pop();
+      const key = `${data.cur.site}:${data.cur.game}`;
+      data = { ...data, books: { ...data.books, [key]: { ...b, entries: b.entries.slice(0, -1) } } };
       if (last.nb === true) noBetArmed = true;
       if (last.manualAmount != null) manualBetAmount = last.manualAmount;
       else manualBetAmount = null;
@@ -692,6 +703,8 @@
         } else {
           const badgeEl = $('urgentTimerBadge');
           if (badgeEl) badgeEl.textContent = `${urgentState.secondsLeft}s`;
+          const noteEl = el.querySelector('.urgent-line-2');
+          if (noteEl) noteEl.textContent = `Auto-resumes in ${urgentState.secondsLeft}s.`;
         }
       }, 1000);
     }
@@ -714,7 +727,7 @@
       : '';
 
     const note = !urgentState.expired
-      ? 'Auto-resumes in 10s.'
+      ? `Auto-resumes in ${urgentState.secondsLeft}s.`
       : 'Active.';
 
     el.innerHTML = `
@@ -909,11 +922,7 @@
     const res = r.noBet ? '<i class="res bacc-bead-res nb">Ø</i>' : r.result === 'win' ? '<i class="res bacc-bead-res win">\u2713</i>' : r.result === 'loss' ? '<i class="res bacc-bead-res loss">\u2717</i>' : r.push ? '<i class="res bacc-bead-res push">P</i>' : '';
     const role = r.role === 'factor' ? '<i class="role bacc-bead-role">F</i>' : r.role === 'factor-wait' ? '<i class="role bacc-bead-role cd">W</i>' : r.role === 'factor-break' ? '<i class="role bacc-bead-role cd">↻</i>' : r.role === 'cooldown' ? '<i class="role bacc-bead-role cd">CD</i>' : '';
     const end = r.setEnd === 'bust' ? ' bust' : r.setEnd === 'won' ? ' won' : '';
-    if ((g.id === 'teenpatti' || g.id === 'baccarat') && r.screen && r.raw?.w) c.sub = 'winner only';
-    const nbText = r.noBet ? ' [NO BET] ' : '';
-    const recText = r.recovery ? ` [Recovery ${r.recovery.currentSet}/${r.recovery.totalSets}] ` : '';
-    const scoreText = r.scoreHit ? ' [SCORE HIT] ' : '';
-    const tip = `${scoreText}${nbText}${recText}` + (r.role === 'tie' ? 'Tie / Draw (not counted in group) · ' : '') + (r.role === 'factor' ? `Factor · fading ${r.pattern}` : r.role === 'factor-wait' ? `Delayed bet wait (${r.delayLeft} remaining)` : r.role === 'factor-break' ? 'Pattern broke during delay; latest group retained for the next factor' : r.role === 'cooldown' ? `Cooldown after ${r.cooldownReason || 'bust'} (${r.cooldownLeft} remaining)` : r.bet ? `Bet ${g.sides[r.bet.side].label} ${fmt(r.bet.amount)} → ${r.result}` : '') + ' · double-click to toggle No Bet';
+    if (r.screen && r.raw?.w) c.sub = 'winner only';
     // Hover shows only what the bead can't: the dice actually rolled. Quick-entry rounds have none.
     let fullTip = '';
     if (g.id === 'sicbo' && Array.isArray(r.raw)) {
@@ -1389,12 +1398,12 @@
   async function replaceData(next, backupKey) {
     cancelVoice();
     if (screenReader?.canSwitch?.() === false) throw new Error('A verified hand is waiting. Finish or clear manual input, then resume recording.');
-    screenReader?.stop('Data changed; click Start to record');
     const replacement = validate({ ...next, savedAt: Date.now() });
     const prev = JSON.stringify(data);
     // Both browser writes must succeed before replacing live data or scheduling a disk write.
     localStorage.setItem(KEY + backupKey, prev);
     localStorage.setItem(KEY, JSON.stringify(replacement));
+    screenReader?.stop('Data changed; click Start to record');
     game().emptyPending(); // Imported/reset data can select a different game.
     let snapshotOK = false;
     if (canWriteFile) {

@@ -25,6 +25,7 @@
         } else absence = null;
         return round;
       },
+      recorded() { round = null; seenResult = true; absence = null; },
     };
   }
 
@@ -71,14 +72,15 @@
         }
         if (entries.some(e => e.screen?.round === o.round)) { candidate = null; return { status: 'duplicate', message: `Round ${o.round} already recorded` }; }
         const cards = o.raw?.c;
-        const winnerOnly = (game.id === 'teenpatti' || game.id === 'baccarat') && o.source === 'winner';
-        if (winnerOnly && (!o.raw || Object.keys(o.raw).length !== 1 || !['A', 'B', 'T'].includes(o.raw.w))) return review('Winner unclear; nothing recorded');
+        const winnerOnly = ['teenpatti', 'baccarat', 'sicbo', 'kickoff'].includes(game.id) && o.source === 'winner';
+        if (winnerOnly && (!o.raw || !['A', 'B', 'T'].includes(o.raw.w) || (game.id !== 'sicbo' && Object.keys(o.raw).length !== 1) ||
+          (game.id === 'sicbo' && Object.keys(o.raw).some(k => k !== 'w' && k !== 'total')))) return review('Winner unclear; nothing recorded');
         if (game.id === 'teenpatti' && !winnerOnly && (Array.isArray(o.raw) || o.raw?.w !== undefined || o.raw?.order !== undefined ||
           !Array.isArray(cards) || cards.length !== 6 || new Set(cards).size !== 6 ||
           !cards.every(c => typeof c === 'string' && /^(?:[2-9]|10|J|Q|K|A)[hdsc]$/.test(c)))) {
           return review('Screen hand requires six valid, unique cards grouped by player');
         }
-        if (game.id === 'kickoff' && (!Array.isArray(o.raw) || o.raw.length !== 2 || o.raw.w !== undefined ||
+        if (game.id === 'kickoff' && !winnerOnly && (!Array.isArray(o.raw) || o.raw.length !== 2 || o.raw.w !== undefined ||
           ![0, 1].every(i => Number.isInteger(o.raw[i]) && o.raw[i] >= 1 && o.raw[i] <= 6))) {
           return review('Screen roll requires valid red and blue dice, in that order');
         }
@@ -88,7 +90,7 @@
         if (!o.result || !['A', 'B', null].includes(o.result.side) || (!triple && outcome.side !== o.result.side) ||
           (game.id === 'sicbo' && Boolean(outcome.triple) !== triple) ||
           (o.result.total !== undefined && o.result.total !== outcome.total) ||
-          (game.id === 'sicbo' && o.result.total === undefined && !outcome.triple)) {
+          (game.id === 'sicbo' && !winnerOnly && o.result.total === undefined && !outcome.triple)) {
           return review('Result banner and hand/roll disagree');
         }
         const identity = JSON.stringify([o.round, o.raw, o.result, ...(winnerOnly ? [] : [o.wager])]);

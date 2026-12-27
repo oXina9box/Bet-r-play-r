@@ -1,5 +1,5 @@
 const assert = require('node:assert/strict');
-const { createTracker } = require('../js/capture');
+const { createTracker, createRoundClock } = require('../js/capture');
 const game = require('../js/games/sicbo');
 const tracker = createTracker();
 const good = { round: '1881576828', raw: [6, 4, 6], result: { side: 'A', total: 16 }, resultText: 'BIG 16', confidence: 94, wager: { status: 'unknown' } };
@@ -110,3 +110,25 @@ const baccaratTracker = createTracker();
 const baccaratWinner = { ...winner, round: '1881576999', resultText: 'BANKER' };
 assert.equal(baccaratTracker.read(baccaratWinner, { game: baccarat, entries: [], now: 1000 }).status, 'pending');
 assert.equal(baccaratTracker.read(baccaratWinner, { game: baccarat, entries: [], now: 1200 }).status, 'ready');
+
+const sicboWinnerTracker = createTracker();
+const sicboWinner = { ...good, round: '1881577001', source: 'winner', raw: { w: 'A', total: 14 }, result: { side: 'A', total: 14 }, resultText: 'BIG 14' };
+assert.equal(sicboWinnerTracker.read(sicboWinner, { game, entries: [], now: 1000 }).status, 'pending');
+assert.equal(sicboWinnerTracker.read(sicboWinner, { game, entries: [], now: 1200 }).status, 'ready');
+const sicboTripleWinner = { ...good, round: '1881577002', source: 'winner', raw: { w: 'T' }, result: { side: null, triple: true }, resultText: 'TRIPLE' };
+assert.equal(sicboWinnerTracker.read(sicboTripleWinner, { game, entries: [], now: 1500 }).status, 'pending');
+assert.equal(sicboWinnerTracker.read(sicboTripleWinner, { game, entries: [], now: 1700 }).status, 'ready');
+
+const kickoffWinnerTracker = createTracker();
+const kickoffWinner = { ...red, round: '1881577003', source: 'winner', raw: { w: 'A' }, result: { side: 'A' }, resultText: 'RED' };
+assert.equal(kickoffWinnerTracker.read(kickoffWinner, { game: kickoff, entries: [], now: 1000 }).status, 'pending');
+assert.equal(kickoffWinnerTracker.read(kickoffWinner, { game: kickoff, entries: [], now: 1200 }).status, 'ready');
+
+const clock = createRoundClock({ now: 1000 });
+assert.equal(clock.read(true, 1000), '1000');
+clock.recorded();
+assert.equal(clock.read(true, 1500), null, 'manual record prevents re-recording the visible result');
+assert.equal(clock.read(false, 2000), null, 'next round waits for clear interval');
+const nextRound = clock.read(false, 3600);
+assert.ok(nextRound && nextRound !== '1000', 'auto resumes with a fresh round ID after banner clears');
+assert.equal(clock.read(true, 4000), nextRound);

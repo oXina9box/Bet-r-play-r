@@ -441,6 +441,7 @@ main { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); ga
 #rollRecovery { display: flex; align-items: center; justify-content: center; gap: 8px; min-width: 0; padding: 5px 8px; border: 1px solid var(--loss); border-radius: 7px; background: color-mix(in srgb, var(--color-loss) 12%, transparent); color: var(--color-recovery-error); font-size: 12px; font-weight: 700; line-height: 1.25; text-align: center; }
 #rollRecoveryCountdown { flex: 0 0 auto; white-space: nowrap; }
 #rollRecovery[data-state="ended"] { background: color-mix(in srgb, var(--color-loss) 22%, transparent); color: var(--color-card-red); }
+#rollRecovery[data-state="check"] { position: fixed; top: 58px; right: 14px; z-index: 25; padding: 5px 10px; border: 1px solid #ff6b6b; border-radius: 7px; background: #b71c1c; color: #fff; font-size: 12px; font-weight: 700; box-shadow: 0 4px 12px rgba(0,0,0,.35); pointer-events: none; }
 body[data-game="sicbo"][data-recovery="manual"] .entry { outline: 2px solid var(--loss); outline-offset: 1px; }
 
 /* insights */
@@ -1015,12 +1016,11 @@ th { color: var(--muted); font-weight: 500; position: sticky; top: 0; background
 .teen-calibration > input { width: 100%; }
 .teen-crops { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .teen-calibration > output { font-size: 12px; overflow-wrap: anywhere; }
-body[data-game="sicbo"] #screenSelectArea { display: none; }
-body[data-game="sicbo"] .reader-calibration { display: block; margin-top: 8px; }
+#screenSicBoCalibration { display: none !important; }
 #screenSourceDetails { min-width: 0; }
 #screenSourceDetails > summary { cursor: pointer; font-weight: 600; font-size: 11px; }
 #screenSourceLabel { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font-size: 10px; }
-#screenSourcePreview { width: 100%; max-height: 76px; object-fit: contain; background: var(--color-canvas-bg); }
+#screenSourcePreview { width: 100%; max-height: 160px; object-fit: contain; background: var(--color-canvas-bg); }
 .reader-calibration-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px; margin-bottom: 3px; font-size: 11px; }
 #screenTimingStatus { flex: 1 1 100%; color: var(--muted); font-size: 10px; line-height: 1.2; }
 .capture-indicator { color: var(--muted); font-size: 10px; }
@@ -1030,7 +1030,7 @@ body[data-game="sicbo"] .reader-calibration { display: block; margin-top: 8px; }
 .reader-source { min-width: 0; padding: 3px 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 .reader-source button { width: 100%; padding: 3px 2px; font-size: 10px; }
 .reader-source button[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); }
-.screen-card .reader-source canvas { width: 100%; height: 42px; object-fit: contain; margin: 2px 0; background: var(--color-canvas-bg); }
+.screen-card .reader-source canvas { width: 100%; height: 96px; object-fit: contain; margin: 2px 0; background: var(--color-canvas-bg); }
 .reader-source output { display: block; min-height: 14px; font-size: 9px; line-height: 1.2; color: var(--muted); overflow-wrap: anywhere; }
 .reader-source output[data-status="agree"] { color: var(--win); }
 .reader-source output[data-status="disagree"] { color: var(--loss); }
@@ -1038,12 +1038,12 @@ body[data-game="sicbo"] .reader-calibration { display: block; margin-top: 8px; }
 .history-roll-calibration { margin-top: 4px; }
 .history-roll-calibration h3 { margin: 2px 0 1px; font-size: 11px; }
 .history-roll-calibration > p { margin: 1px 0 3px; font-size: 9px; line-height: 1.2; }
-#screenHistoryCalibrationPreview { display: block; width: 100%; max-height: 60px; object-fit: contain; height: auto; margin: 2px 0; background: var(--color-canvas-bg); cursor: crosshair; touch-action: none; }
+#screenHistoryCalibrationPreview { display: block; width: auto; max-width: 100%; height: auto; margin: 4px auto; background: var(--color-canvas-bg); cursor: crosshair; touch-action: none; }
 .history-rolls { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 4px; }
 .history-roll { min-width: 0; padding: 3px; background: var(--bg); border: 1px solid var(--line); border-radius: 6px; }
 .history-roll button { width: 100%; padding: 3px 2px; font-size: 10px; }
 .history-roll button[aria-pressed="true"] { border-color: var(--warn); color: var(--warn); }
-.screen-card .history-roll canvas { display: block; width: 100%; height: 40px; object-fit: contain; margin: 2px 0; background: var(--color-canvas-bg); }
+.screen-card .history-roll canvas { display: block; width: 100%; height: 96px; object-fit: contain; margin: 2px 0; background: var(--color-canvas-bg); }
 .history-roll output { display: block; min-height: 14px; font-size: 9px; line-height: 1.2; color: var(--muted); overflow-wrap: anywhere; }
 .history-roll output[data-status="agree"] { color: var(--win); }
 .history-roll output[data-status="disagree"] { color: var(--loss); }
@@ -1052,7 +1052,7 @@ body[data-game="sicbo"] .reader-calibration { display: block; margin-top: 8px; }
 .reader-history-hint > span { flex: 1 1 180px; }
 .reader-history-hint label { white-space: nowrap; }
 .reader-history-hint select { padding: 1px 4px; font-size: 9px; }
-#screenPreview { max-height: 76px; object-fit: contain; }
+#screenPreview { max-height: 280px; object-fit: contain; }
 .recorder-panel { top: 68px; right: 6px; width: min(460px, calc(100vw - 12px)); max-height: calc(100dvh - 74px); }
 .recorder-panel .screen-card { padding: 7px 9px; font-size: 10px; }
 .recorder-panel .screen-card p.small { font-size: 9px; margin: 2px 0; line-height: 1.2; }
@@ -1391,3 +1391,26 @@ body[data-game] #rollingCard .rolling-signal-badge,
 .rolling-chip .no { color: var(--loss); }
 .rolling-chip .off { color: var(--muted); opacity: .65; }
 .rolling-chip .wait { color: var(--muted); }
+
+/* Teen Patti side colors: Player A purple, Player B yellow */
+body[data-game="teenpatti"] {
+  --color-accent: oklch(68% 0.21 305);
+  --color-side-b: oklch(84% 0.17 88);
+  --a: var(--color-accent);
+  --b: var(--color-side-b);
+}
+body[data-game="teenpatti"] .quick-large .qa-large {
+  background: color-mix(in srgb, var(--a) 20%, transparent);
+  border-color: color-mix(in srgb, var(--a) 55%, transparent);
+  color: var(--a);
+}
+body[data-game="teenpatti"] .quick-large .qb-large {
+  background: color-mix(in srgb, var(--b) 20%, transparent);
+  border-color: color-mix(in srgb, var(--b) 55%, transparent);
+  color: var(--b);
+}
+body[data-game="teenpatti"] .quick-large .qa-large:hover { background: color-mix(in srgb, var(--a) 35%, transparent); }
+body[data-game="teenpatti"] .quick-large .qb-large:hover { background: color-mix(in srgb, var(--b) 35%, transparent); }
+body[data-game="teenpatti"] .bacc-bead.b { color: var(--color-black); }
+body[data-game="teenpatti"] .bacc-group-header .badge.active,
+body[data-game="teenpatti"] .standard-msg-badge.info { color: var(--color-black); }

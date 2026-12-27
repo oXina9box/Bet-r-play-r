@@ -53,7 +53,13 @@
   }
 
   function rawEntry(raw, game) {
-    if (game !== 'sicbo' && object(raw) && ['A', 'B', 'T'].includes(raw.w)) return { w: raw.w };
+    if (object(raw) && ['A', 'B', 'T'].includes(raw.w)) {
+      if (game === 'sicbo' && raw.total !== undefined) {
+        check(Number.isInteger(raw.total) && raw.total >= 3 && raw.total <= 18);
+        return { w: raw.w, total: raw.total };
+      }
+      return { w: raw.w };
+    }
     if (game === 'teenpatti') {
       check(object(raw) && Array.isArray(raw.c) && raw.c.length === 6);
       check(raw.c.every(c => typeof c === 'string' && /^(?:[2-9]|10|J|Q|K|A)[hdsc]$/.test(c)) && new Set(raw.c).size === 6);
@@ -104,7 +110,9 @@
       const wager = e.wager === undefined ? {} : { wager: wagerEntry(e.wager) };
       check(e.scoreHit === undefined || (game === 'kickoff' && typeof e.scoreHit === 'boolean'));
       const score = e.scoreHit === undefined ? {} : { scoreHit: e.scoreHit };
-      return { t: e.t, s: e.s, raw: rawEntry(e.raw, game), cfg: config(e.cfg), ...(e.nb === undefined ? {} : { nb: e.nb }), ...screen, ...wager, ...score };
+      check(e.manualAmount === undefined || (number(e.manualAmount) && e.manualAmount >= 0 && e.manualAmount <= 1e9));
+      const manualAmount = e.manualAmount === undefined ? {} : { manualAmount: e.manualAmount };
+      return { t: e.t, s: e.s, raw: rawEntry(e.raw, game), cfg: config(e.cfg), ...(e.nb === undefined ? {} : { nb: e.nb }), ...screen, ...wager, ...score, ...manualAmount };
     });
     return { cfg: config(value.cfg, game === 'sicbo' ? 0 : 1), sessions, entries };
   }
