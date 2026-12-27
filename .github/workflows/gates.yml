@@ -1,0 +1,25 @@
+name: Product
+on:
+  pull_request:
+  push:
+    branches: [dev, staging, production]
+permissions:
+  contents: read
+jobs:
+  quality-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Blood (when Blood manifest present)
+        run: |
+          if [ -f workspace.blood ] || [ -f package.blood ]; then
+            tmp="$(mktemp)"
+            curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$tmp"
+            sh "$tmp"
+            rm -f "$tmp"
+            echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          fi
+      - run: bash scripts/gates.sh

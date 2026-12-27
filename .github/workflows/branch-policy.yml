@@ -1,0 +1,26 @@
+name: Routing
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  branch-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          SOURCE: ${{ github.head_ref }}
+          TARGET: ${{ github.base_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          ORIGIN: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          test "$ORIGIN" = "$GITHUB_REPOSITORY"
+          python3 scripts/policy.py "$SOURCE" "$TARGET" "$TITLE" "$BODY" "$BASE" "$HEAD"
