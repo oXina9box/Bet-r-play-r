@@ -1,0 +1,5 @@
+namespace betr_core_tests
+
+test "workspace baseline" {
+    assert betr.core.placeholder() == 0u64
+}

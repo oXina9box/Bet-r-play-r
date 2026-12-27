@@ -1,0 +1,10 @@
+Package {
+    name: "betr.server"
+    src: "src"
+    caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler]
+    deps: [
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Env, .Random, .Scheduler] }
+        Dep { name: "betr.core" }
+        Dep { name: "betr.workbook", caps: [.Fs, .Process, .Env] }
+    ]
+}
