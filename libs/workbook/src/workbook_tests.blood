@@ -49,7 +49,7 @@ test "betting refresh replaces history and preserves compact layout" {
 test "betting refresh rejects a non-compact template" {
     provide { std.sys.Host } {
         let bytes = std.sys.Fs.read("tests/fixtures/workbooks/The_Kickoff_Tests.xlsx")?
-        let failed = try { refresh_betting_workbook(bytes.view_of(), small_rounds(), "x")?; false } catch { _ => true }
+        let failed = try { refresh_betting_workbook(bytes.view_of(), small_rounds(), "x")?; false } catch { zip.Error.Malformed => true, _ => ? }
         assert failed
     }
 }

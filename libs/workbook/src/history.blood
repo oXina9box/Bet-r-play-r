@@ -80,7 +80,7 @@ priv fn upper(text: str) -> str {
 
 priv fn split_csv_line(line: str) -> Vec<str> fails { std.Malformed } {
     let cells = Vec.new<str>()
-    let cell = ""
+    let cell = std.bytes.Bytes.new()
     let quoted = false
     let i = 0u64
     while i < line.len() {
@@ -91,11 +91,11 @@ priv fn split_csv_line(line: str) -> Vec<str> fails { std.Malformed } {
                 else { quoted = false }
             } else { cell.push_byte(ch) }
         } else if ch == 34u8 { quoted = true }
-        else if ch == 44u8 { cells.push(cell.clone()); cell = "" }
+        else if ch == 44u8 { cells.push(cell.to_str()?); cell.clear() }
         else { cell.push_byte(ch) }
         i += 1u64
     }
     if quoted { fail std.Malformed { at: 0u64 } }
-    cells.push(cell)
+    cells.push(cell.to_str()?)
     cells
 }

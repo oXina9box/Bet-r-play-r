@@ -84,5 +84,8 @@ priv fn clear_formula_caches(mut cells: Vec<Vec<Cell>>) {
 }
 
 priv fn pad_row(mut row: Vec<Cell>, width: u64) {
-    while row.len() < width { row.push(Cell { value: .Blank }) }
+    if row.len() < width {
+        row.reserve(width - row.len())
+        while row.len() < width { row.push(Cell { value: .Blank }) }
+    }
 }

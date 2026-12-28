@@ -9,6 +9,7 @@ pub struct DiceRoll {
 /// Aggregate result of sweeping the Big/Small even-money market (triples lose) across
 /// group sizes, wait windows, recovery levels, and start offsets. Mirrors the legacy
 /// giant-session simulator's primary market, read-only (no data mutation).
+@derive(Copy)
 pub struct SweepSummary {
     pub rolls: u64 = 0u64
     pub combos: u64 = 0u64
@@ -48,7 +49,7 @@ pub fn sicbo_big_small_sweep(rolls: Vec<DiceRoll>) -> SweepSummary {
                         for i in (start - 1u64)..rolls.len() {
                             let roll = rolls[i]
                             let raw = betr.core.Raw.Dice(roll.dice.clone())
-                            let outcome = betr.core.sicbo_outcome(raw.clone())
+                            let outcome = betr.core.sicbo_outcome(raw)
                             entries.push(betr.core.PlayEntry {
                                 t: roll.t, s: "giant", cfg: cfg,
                                 side: outcome.side, loss_all: outcome.loss_all,
