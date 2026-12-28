@@ -1,0 +1,103 @@
+namespace betr.analysis
+
+/// One Sic Bo roll (three dice) used by the giant-session strategy sweep.
+pub struct DiceRoll {
+    pub t: f64
+    pub dice: Vec<u8>
+}
+
+/// Aggregate result of sweeping the Big/Small even-money market (triples lose) across
+/// group sizes, wait windows, recovery levels, and start offsets. Mirrors the legacy
+/// giant-session simulator's primary market, read-only (no data mutation).
+pub struct SweepSummary {
+    pub rolls: u64 = 0u64
+    pub combos: u64 = 0u64
+    pub best_avg_net: f64 = 0.0
+    pub best_group: u8 = 5u8
+    pub best_wait_win: u8 = 0u8
+    pub best_wait_bust: u8 = 0u8
+    pub best_recovery: u8 = 0u8
+    pub total_wagered: f64 = 0.0
+    pub total_sets: u64 = 0u64
+    pub total_won: u64 = 0u64
+    pub total_bust: u64 = 0u64
+}
+
+pub fn sicbo_big_small_sweep(rolls: Vec<DiceRoll>) -> SweepSummary {
+    let summary = SweepSummary { rolls: rolls.len() }
+    let groups = [5u8, 6u8, 7u8]
+    let starts = [1u64, 2u64, 3u64, 4u64, 5u64]
+    let mut_best = 0.0
+    let mut_have_best = false
+    for group in groups {
+        for wait_win in 0u8..4u8 {
+            for wait_bust in 0u8..4u8 {
+                for recovery in 0u8..5u8 {
+                    let cfg = betr.core.Config {
+                        n: group, prog: .Double, unit: 1.0, payout: 1.0,
+                        wait_win: wait_win, wait_bust: wait_bust, recovery: recovery,
+                    }
+                    let net_sum = 0.0
+                    let wagered_sum = 0.0
+                    let sets_sum = 0u64
+                    let won_sum = 0u64
+                    let bust_sum = 0u64
+                    for start in starts {
+                        if start - 1u64 >= rolls.len() { continue }
+                        let entries = Vec.new<betr.core.PlayEntry>()
+                        for i in (start - 1u64)..rolls.len() {
+                            let roll = rolls[i]
+                            let raw = betr.core.Raw.Dice(roll.dice.clone())
+                            let outcome = betr.core.sicbo_outcome(raw.clone())
+                            entries.push(betr.core.PlayEntry {
+                                t: roll.t, s: "giant", cfg: cfg,
+                                side: outcome.side, loss_all: outcome.loss_all,
+                                raw: .Some(raw), o: outcome,
+                            })
+                        }
+                        let result = betr.core.run(entries, cfg)
+                        let stats = betr.core.stats(result.rows, (group - 1u8).to_u64())
+                        net_sum += stats.net
+                        wagered_sum += stats.wagered
+                        sets_sum += stats.sets
+                        won_sum += stats.won
+                        bust_sum += stats.bust
+                    }
+                    let avg_net = net_sum / starts.len().to_f64()
+                    summary.combos += 1u64
+                    summary.total_wagered += wagered_sum
+                    summary.total_sets += sets_sum
+                    summary.total_won += won_sum
+                    summary.total_bust += bust_sum
+                    if !mut_have_best || avg_net > mut_best {
+                        mut_have_best = true
+                        mut_best = avg_net
+                        summary.best_avg_net = avg_net
+                        summary.best_group = group
+                        summary.best_wait_win = wait_win
+                        summary.best_wait_bust = wait_bust
+                        summary.best_recovery = recovery
+                    }
+                }
+            }
+        }
+    }
+    summary
+}
+
+/// Load Sic Bo rolls from a backup JSON's shuff:sicbo book (read-only).
+pub fn sicbo_rolls_from_backup(text: str) -> Vec<DiceRoll> fails { std.json.Bad } {
+    let data = betr.core.decode(text)?
+    let rolls = Vec.new<DiceRoll>()
+    if data.books.lookup_str("shuff:sicbo") is .Some(book) {
+        for entry in book.entries {
+            match entry.raw {
+                .Dice(dice) => {
+                    if dice.len() == 3u64 { rolls.push(DiceRoll { t: entry.t, dice: dice.clone() }) }
+                }
+                _ => {}
+            }
+        }
+    }
+    rolls
+}

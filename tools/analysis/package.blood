@@ -1,7 +1,8 @@
 Package {
     name: "betr.analysis"
     src: "src"
-    caps: [.Fs, .Process, .Env]
+    entry: "betr.analysis.main"
+    caps: [.Fs, .Process, .Env, .Net, .Tty, .Clock, .Random, .Stdio]
     deps: [
         Dep { name: "betr.core" }
         Dep { name: "betr.workbook", caps: [.Fs, .Process, .Env] }
