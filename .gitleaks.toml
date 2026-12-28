@@ -3,8 +3,8 @@
 [extend]
 useDefault = true
 
-[[rules]]
-id = "vendored-tesseract-wasm-loader"
-description = "Allowlist vendored Tesseract.js wasm loader bundles"
-path = '''^web/vendor/tesseract/tesseract-core-.*\.wasm\.js$'''
-regex = '''(?s).*'''
+[allowlist]
+description = "Vendored Tesseract.js wasm loader bundles (base64/WASM blobs, not credentials)"
+paths = [
+  '''web/vendor/tesseract/tesseract-core-.*\.wasm\.js''',
+]
