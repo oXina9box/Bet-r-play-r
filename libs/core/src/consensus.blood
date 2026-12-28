@@ -1,0 +1,192 @@
+namespace betr.core
+
+pub struct HistoryMask { pub values: Vec<u8>, pub total: u8, pub confidence: f64 }
+pub struct HistorySample { pub revision: u64, pub at: u64, pub frame: str, pub slots: Vec<Vec<u8>>, pub stable: bool = false }
+pub struct HistoryReading { pub revision: u64, pub at: u64, pub frame: str, pub slots: Vec<Vec<u8>>, pub histories: Vec<Option<HistoryMask>> }
+pub struct HistoryEvent { pub id: str, pub at: u64 }
+pub struct HistoryRecord { pub raw: Vec<u8>, pub id: str, pub captured_at: u64, pub confidence: f64, pub result: str }
+pub struct HistoryPending { pub event: HistoryEvent, pub index: u8, pub candidate: Option<HistoryMask>, pub candidate_at: u64 = 0u64, pub candidate_frame: str = "", pub entry: Option<HistoryRecord>, pub gap: bool }
+@derive(Copy, Eq)
+pub enum ConsensusStatus { Waiting, Reading, Ready, Gap, Stale, Blocked }
+pub struct ConsensusResult { pub status: ConsensusStatus, pub message: str, pub event: Option<HistoryEvent> = .None, pub entry: Option<HistoryRecord> = .None }
+pub struct Consensus {
+    pub revision: u64
+    pub visual_candidate: Option<HistorySample> = .None
+    pub started: bool = false
+    pub baseline: Option<Vec<Vec<u8>>> = .None
+    pub latest: Option<Vec<Vec<u8>>> = .None
+    pub initial: Option<HistorySample> = .None
+    pub baseline_at: Option<u64> = .None
+    pub transition_at: u64 = 0u64
+    pub last_watch_at: u64 = 0u64
+    pub last_read_at: u64 = 0u64
+    pub last_id: u64 = 0u64
+    pub min_stable_ms: u64 = 500u64
+    pub cycle_ms: u64 = 35000u64
+    pub queue: Vec<HistoryPending> = []
+}
+
+fn valid_masks(slots: Vec<Vec<u8>>) -> bool {
+    if slots.len() != 3u64 || slots[0].len() == 0u64 { return false }
+    for slot in slots {
+        if slot.len() != slots[0].len() { return false }
+        for value in slot { if value > 16u8 { return false } }
+    }
+    true
+}
+fn similar_mask(a: Vec<u8>, b: Vec<u8>) -> bool {
+    if a.len() != b.len() || a.len() == 0u64 { return false }
+    let sum = 0.0
+    for i in 0..a.len() { sum += (a[i].to_f64() - b[i].to_f64()).abs() }
+    sum / a.len().to_f64() <= 0.65
+}
+fn same_strip(a: Vec<Vec<u8>>, b: Vec<Vec<u8>>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() { if !similar_mask(a[i].clone(), b[i].clone()) { return false } }
+    true
+}
+fn valid_mask(h: HistoryMask) -> bool {
+    if h.values.len() != 3u64 || h.confidence < 80.0 || h.confidence > 100.0 { return false }
+    let total = 0u8
+    for v in h.values {
+        if v < 1u8 || v > 6u8 { return false }
+        total += v
+    }
+    total == h.total
+}
+fn history_key(move h: HistoryMask) -> str {
+    let v = h.values
+    v.sort()
+    "${v[0]},${v[1]},${v[2]}"
+}
+fn result(move cons: Consensus, move message: str, status: ConsensusStatus, move event: Option<HistoryEvent> = .None, move entry: Option<HistoryRecord> = .None) -> (Consensus, ConsensusResult) {
+    (cons, ConsensusResult { status, message, event, entry })
+}
+pub fn new_consensus(revision: u64, initial_id: u64 = 0u64) -> Consensus { Consensus { revision, last_id: initial_id } }
+
+pub fn sync_history(move c: Consensus, at: u64, anchor_at: u64) -> (Consensus, ConsensusResult) {
+    if anchor_at > at || at < c.last_watch_at { return result(c, "Ignoring invalid synchronization time", .Stale) }
+    let stable = c.initial is .Some(i) && i.stable && c.latest is .Some(latest) && same_strip(i.slots, latest)
+    let baseline: Option<Vec<Vec<u8>>> = if stable { c.latest } else { .None }
+    (Consensus { revision: c.revision, started: true, baseline, latest: c.latest, initial: c.initial, baseline_at: if stable { .Some(anchor_at) } else { .None }, transition_at: at, last_watch_at: c.last_watch_at, last_read_at: c.last_read_at, last_id: c.last_id, min_stable_ms: c.min_stable_ms, cycle_ms: c.cycle_ms }, ConsensusResult { status: .Waiting, message: if stable { "History baseline captured; waiting for an update" } else { "Waiting for a stable history baseline" } })
+}
+fn shift_history(move c: Consensus, at: u64) -> (Consensus, Option<HistoryEvent>) {
+    let id = c.last_id + 1u64
+    let event = HistoryEvent { id: "${id}", at }
+    let queue = c.queue.clone()
+    for i in 0..queue.len() { queue[i].index += 1u8; queue[i].candidate = .None; if queue[i].index >= 3u8 && queue[i].entry is .None { queue[i].gap = true } }
+    queue.push(HistoryPending { event: event.clone(), index: 0u8, candidate: .None, candidate_at: 0u64, candidate_frame: "", entry: .None, gap: false })
+    let next = c.clone()
+    next.last_id = id
+    next.transition_at = at
+    next.baseline_at = .Some(at)
+    next.queue = queue
+    (next, .Some(event))
+}
+fn queue_result(move c: Consensus, move event: Option<HistoryEvent>) -> (Consensus, ConsensusResult) {
+    if c.queue.len() > 0u64 {
+        let gap = c.queue[0].gap
+        let ready = c.queue[0].entry.clone()
+        if gap { return result(move c, "An unread result has moved beyond visible history", .Gap, move event) }
+        if ready is .Some(entry) { return result(move c, "History result verified", .Ready, move event, .Some(entry)) }
+        return result(move c, "Reading history results in order", .Reading, move event)
+    }
+    result(move c, "Waiting for a history update", .Waiting, move event)
+}
+pub fn watch_history(move c: Consensus, move sample: HistorySample) -> (Consensus, ConsensusResult) {
+    if sample.revision != c.revision || sample.frame.len() == 0u64 || !valid_masks(sample.slots) || sample.at < c.last_watch_at || sample.at < c.last_read_at || sample.at < c.transition_at { return result(c, "Ignoring invalid or stale history frame", .Stale) }
+    let next = c.clone()
+    next.last_watch_at = sample.at
+    next.latest = .Some(sample.slots.clone())
+    if c.baseline is .None {
+        if c.initial is .None || c.initial is .Some(old) && !same_strip(old.slots, sample.slots) { next.initial = .Some(sample) }
+        else {
+            let old = match c.initial { .Some(value) => value, .None => sample }
+            if sample.frame != old.frame && sample.at - old.at >= c.min_stable_ms {
+                next.initial = .Some(HistorySample { revision: old.revision, at: old.at, frame: old.frame.clone(), slots: old.slots, stable: true })
+                if c.started { next.baseline = .Some(sample.slots); next.baseline_at = .Some(sample.at) }
+            }
+        }
+        return result(next, "Waiting for a stable history baseline", .Waiting)
+    }
+    let base = match c.baseline { .Some(value) => value, .None => return queue_result(move c, .None) }
+    if c.started && !same_strip(sample.slots, base) && similar_mask(sample.slots[1].clone(), base[0].clone()) && similar_mask(sample.slots[2].clone(), base[1].clone()) {
+        next.baseline = .Some(sample.slots)
+        next.visual_candidate = .None
+        let (updated, event) = shift_history(move next, sample.at)
+        return queue_result(move updated, event)
+    }
+    if c.started && !same_strip(sample.slots, base) {
+        let two_shift_anchor = !similar_mask(sample.slots[1].clone(), base[0].clone()) && similar_mask(sample.slots[2].clone(), base[0].clone())
+        let connected = similar_mask(sample.slots[2].clone(), base[0].clone())
+        let prior = c.visual_candidate.clone()
+        if two_shift_anchor || !connected {
+            if prior is .Some(old) && same_strip(sample.slots, old.slots) && sample.frame != old.frame && sample.at >= old.at + c.min_stable_ms {
+                if two_shift_anchor {
+                    next.baseline = .Some(sample.slots.clone())
+                    next.visual_candidate = .None
+                    let (once, first) = shift_history(move next, old.at)
+                    let (twice, _) = shift_history(once, old.at)
+                    return queue_result(twice, first)
+                }
+                return result(move next, "History changed without a visible continuity anchor; results may be missing", .Gap)
+            }
+            next.visual_candidate = .Some(sample.clone())
+        } else { next.visual_candidate = .None }
+    } else { next.visual_candidate = .None }
+    if c.baseline_at is .Some(anchor) && sample.at >= anchor + c.cycle_ms && c.queue.is_empty() {
+        return result(move next, "History update overdue; an identical strip cannot confirm a new roll", .Waiting)
+    }
+    queue_result(move next, .None)
+}
+
+pub fn read_history(move c: Consensus, move sample: HistoryReading) -> (Consensus, ConsensusResult) {
+    if sample.revision != c.revision || sample.frame.len() == 0u64 || !valid_masks(sample.slots) || sample.at < c.last_read_at || sample.at < c.transition_at || c.latest is .None || c.latest is .Some(latest) && !same_strip(sample.slots, latest) { return result(c, "Ignoring stale history reading", .Stale) }
+    if !c.started || c.baseline is .None { return result(c, "Waiting for a stable history baseline", .Waiting) }
+    let next = c.clone()
+    next.last_read_at = sample.at
+    let queue = c.queue.clone()
+    for i in 0..queue.len() {
+        if queue[i].entry is .Some(_) || queue[i].gap { continue }
+        let ix = queue[i].index.to_u64()
+        if ix >= sample.histories.len() || sample.histories[ix] is .None || sample.histories[ix] is .Some(h) && !valid_mask(h) { queue[i].candidate = .None; continue }
+        let h = match sample.histories[ix] { .Some(value) => value.clone(), .None => continue }
+        if queue[i].candidate is .None || queue[i].candidate is .Some(old_candidate) && history_key(old_candidate.clone()) != history_key(h.clone()) {
+            queue[i].candidate = .Some(h.clone())
+            queue[i].candidate_at = sample.at
+            queue[i].candidate_frame = sample.frame.clone()
+        }
+        else {
+            let old = match queue[i].candidate { .Some(value) => value.clone(), .None => continue }
+            if sample.frame != queue[i].candidate_frame && sample.at >= queue[i].candidate_at + c.min_stable_ms {
+                queue[i].entry = .Some(HistoryRecord { raw: old.values, id: queue[i].event.id.clone(), captured_at: queue[i].event.at, confidence: old.confidence.min(h.confidence), result: "HISTORY ${old.total}" })
+            }
+        }
+    }
+    next.queue = queue
+    queue_result(move next, .None)
+}
+
+pub fn acknowledge_history(move c: Consensus, id: str) -> (Consensus, ConsensusResult) {
+    let next = c
+    if next.queue.len() > 0u64 && next.queue[0].entry is .Some(_) && next.queue[0].event.id == id {
+        let remaining = Vec.new<HistoryPending>()
+        for i in 1u64..next.queue.len() { remaining.push(next.queue[i].clone()) }
+        next.queue = remaining
+    }
+    queue_result(move next, .None)
+}
+pub fn retime_history(move c: Consensus, at: u64, anchor_at: u64) -> (Consensus, ConsensusResult) {
+    if !c.started || anchor_at > at || at < c.last_watch_at { return result(c, "Ignoring invalid synchronization time", .Stale) }
+    let next = c.clone()
+    next.baseline_at = .Some(anchor_at)
+    queue_result(move next, .None)
+}
+pub fn manual_rebaseline(move c: Consensus) -> (Consensus, ConsensusResult) {
+    if c.queue.len() > 0u64 { return result(c, "History recovery pending; no result was discarded", .Blocked) }
+    let next = c.clone()
+    if c.latest is .Some(latest) { next.baseline = .Some(latest); next.baseline_at = .Some(if c.last_watch_at > c.last_read_at { c.last_watch_at } else { c.last_read_at }) }
+    queue_result(move next, .None)
+}
+pub fn reset_consensus(revision: u64) -> Consensus { Consensus { revision } }
+pub fn consensus_pending(c: Consensus) -> u64 { c.queue.len() }

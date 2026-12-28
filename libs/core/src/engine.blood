@@ -1,0 +1,1099 @@
+namespace betr.core
+
+@derive(Copy)
+pub struct RecoveryState {
+    pub target: u8 = 0u8
+    pub sets_left: u8 = 0u8
+    pub rec_mult: f64 = 1.0
+    pub profit_per_win: Option<f64> = .None
+    pub profit_min: f64 = 0.0
+    pub profit_max: f64 = 0.0
+}
+
+struct ActiveSet {
+    pub no: u64 = 0u64
+    pub pattern: Vec<Side> = []
+    pub factor: Side = .A
+    pub plan: Vec<Side> = []
+    pub cfg: Config = Config {}
+    pub step: u64 = 0u64
+    pub roll_index: u64 = 0u64
+    pub played_mults: Vec<f64> = []
+    pub ladder_level: u8 = 0u8
+    pub rec_mult: f64 = 1.0
+    pub recovery: Option<RecoveryInfo> = .None
+    pub delay_left: u8 = 0u8
+    pub delay_elapsed: u64 = 0u64
+    pub pattern_offset: u64 = 0u64
+    pub continuing: bool = false
+    pub bust_index: u64 = 0u64
+    pub recovery_state: Option<RecoveryState> = .None
+}
+
+struct EngineState {
+    pub set: Option<ActiveSet> = .None
+    pub set_no: u64 = 0u64
+    pub cooldown: u8 = 0u8
+    pub cooldown_reason: str = "bust"
+    pub continuation: Option<ActiveSet> = .None
+    pub recovery_state: Option<RecoveryState> = .None
+    pub ladder_level: u8 = 0u8
+    pub session_bank_profit: f64 = 0.0
+    pub seq: Vec<Side> = []
+}
+
+pub struct RunResult {
+    pub rows: Vec<Row>
+    pub next: Advice
+}
+
+@derive(Copy)
+pub struct ExtraStep {
+    pub step: u64 = 0u64
+    pub bet_side: Side = .A
+    pub actual_side: Side = .A
+    pub win: bool = false
+    pub push: bool = false
+    pub push_end: bool = false
+    pub no_bet: bool = false
+    pub mult: f64 = 1.0
+    pub amount: f64 = 1.0
+    pub pnl: f64 = 0.0
+}
+
+pub struct BustInfo {
+    pub set_no: Option<u64> = .None
+    pub row_idx: u64 = 0u64
+    pub pattern: str = ""
+    pub factor: Side = .A
+    pub n: u64 = 0u64
+    pub prog: Progression = .Double
+    pub unit: f64 = 1.0
+    pub extra_steps: Vec<ExtraStep> = []
+    pub hit_on_bet: Option<u64> = .None
+    pub resolved: bool = false
+}
+
+pub struct BustAnalysis {
+    pub total: u64 = 0u64
+    pub counts_by_extra: Vec<u64> = []
+    pub resolved_count: u64 = 0u64
+    pub unresolved_count: u64 = 0u64
+    pub pnl_impact: Vec<f64> = []
+    pub evaluated_by_extra: Vec<u64> = []
+    pub pending_by_extra: Vec<u64> = []
+    pub busts: Vec<BustInfo> = []
+}
+
+pub struct DelayResult {
+    pub delay: u8 = 0u8
+    pub stats: Stats = Stats {}
+    pub next: Advice = Advice {}
+}
+
+pub struct SpecialProbability {
+    pub game_id: GameId = .SicBo
+    pub kind: str = ""
+    pub label: str = ""
+    pub rolls_since: u64 = 0u64
+    pub avg_wait: u64 = 0u64
+    pub cum_pct: u64 = 0u64
+    pub is_overdue: bool = false
+    pub is_high: bool = false
+    pub message: Option<str> = .None
+}
+
+pub struct TripleRisk {
+    pub due: bool = false
+    pub urgent: bool = false
+    pub rolls_since: u64 = 0u64
+    pub pair_count: u64 = 0u64
+    pub gap_overdue: bool = false
+    pub shield_recommended: bool = false
+    pub shield_stake: u8 = 1u8
+    pub shield_message: str = ""
+    pub message: str = ""
+}
+
+pub struct Dragon {
+    pub side: Side = .A
+    pub length: u64 = 0u64
+    pub action: str = ""
+    pub anti_side: Side = .B
+    pub message: str = ""
+}
+
+pub fn js_round(x: f64) -> f64 {
+    std.f64.floor(x + 0.5)
+}
+
+pub fn fib_drop_of(cfg: Config) -> u8 {
+    if cfg.fib_drop == 0u8 {
+        if cfg.prog == .FibClimber { 1u8 } else { 2u8 }
+    } else {
+        cfg.fib_drop
+    }
+}
+
+pub fn fib_bank_of(cfg: Config) -> u8 {
+    match cfg.fib_bank {
+        .Some(v) => v
+        .None => 0u8
+    }
+}
+
+fn recovery_state_info(rs: RecoveryState) -> RecoveryInfo {
+    RecoveryInfo {
+        target: rs.target
+        current_set: rs.target - rs.sets_left + 1u8
+        total_sets: rs.target
+        rec_mult: rs.rec_mult
+        profit_per_win: rs.profit_per_win
+        profit_min: rs.profit_min
+        profit_max: rs.profit_max
+    }
+}
+
+fn bet_for(set: ActiveSet, step: u64) -> Bet {
+    let cfg = set.cfg
+    let is_ladder_prog = is_ladder(cfg.prog)
+    let rec_mult = set.rec_mult
+    let base_mult = if is_ladder_prog {
+        fib_at(set.ladder_level.to_u64())
+    } else {
+        progression_mult(cfg.prog, step)
+    }
+    let mult = base_mult * rec_mult
+    let plan_idx = set.roll_index
+    let side = if plan_idx < set.plan.len() {
+        set.plan[plan_idx]
+    } else {
+        continuation_side(set.pattern, set.factor, plan_idx + set.pattern_offset)
+    }
+    Bet {
+        side: side
+        step: step.to_u8()
+        of: set.plan.len().to_u8()
+        mult: mult
+        base_mult: base_mult
+        rec_mult: rec_mult
+        ladder_level: set.ladder_level
+        amount: mult * cfg.unit
+        continuation: set.continuing
+    }
+}
+
+fn continue_set(set: ActiveSet, ladder_level: u8, bust_index: u64, recovery_state: Option<RecoveryState>) -> ActiveSet {
+    let start_idx = set.roll_index
+    let extra = Vec.with_capacity<Side>(4u64)
+    for i in 0..4u64 {
+        extra.push(continuation_side(set.pattern, set.factor, start_idx + i + set.pattern_offset))
+    }
+    let plan = Vec.with_capacity<Side>(set.plan.len() + 4u64)
+    for i in 0..set.plan.len() { plan.push(set.plan[i]) }
+    for i in 0..extra.len() { plan.push(extra[i]) }
+    let played = Vec.with_capacity<f64>(set.played_mults.len())
+    for i in 0..set.played_mults.len() { played.push(set.played_mults[i]) }
+    ActiveSet {
+        no: set.no
+        pattern: set.pattern.clone()
+        factor: set.factor
+        plan: plan
+        cfg: set.cfg
+        step: set.plan.len()
+        roll_index: start_idx
+        played_mults: played
+        ladder_level: ladder_level
+        rec_mult: set.rec_mult
+        recovery: set.recovery
+        delay_left: 0u8
+        delay_elapsed: set.delay_elapsed
+        pattern_offset: set.pattern_offset
+        continuing: true
+        bust_index: bust_index
+        recovery_state: recovery_state
+    }
+}
+
+fn make_row(e: PlayEntry) -> Row {
+    Row {
+        t: e.t
+        s: e.s.clone()
+        session_no: e.session_no
+        cfg: e.cfg
+        side: e.side
+        loss_all: e.loss_all
+        raw: e.raw.clone()
+        o: e.o
+        nb: e.nb
+        wager: e.wager.clone()
+        manual_amount: e.manual_amount
+        score_hit: e.score_hit
+    }
+}
+
+pub fn run(entries: Vec<PlayEntry>, cur_cfg: Config) -> RunResult {
+    let rows = Vec.with_capacity<Row>(entries.len())
+    let st = EngineState {}
+    for idx in 0..entries.len() {
+        let e = entries[idx]
+        let row = make_row(e)
+        rows.push(row)
+        let row_idx = rows.len() - 1u64
+
+        // Tie/draw branch.
+        if e.side is .None {
+            let push = !e.loss_all
+            rows[row_idx].role = .Tie
+            if push { rows[row_idx].push = true }
+            if st.set is .Some(set0) {
+                let set = set0
+                rows[row_idx].set_no = .Some(set.no)
+                if set.delay_left == 0u8 {
+                    let bet = bet_for(set, set.step)
+                    if e.manual_amount is .Some(manual) {
+                        if std.f64.is_finite(manual) && manual >= 0.0 {
+                            let mut_bet = bet
+                            mut_bet.amount = manual
+                            mut_bet.mult = js_round((manual / set.cfg.unit) * 100.0) / 100.0
+                            rows[row_idx].bet = .Some(mut_bet)
+                        } else {
+                            rows[row_idx].bet = .Some(bet)
+                        }
+                    } else {
+                        rows[row_idx].bet = .Some(bet)
+                    }
+                    if set.recovery is .Some(rec) { rows[row_idx].recovery = .Some(rec) }
+                    let bet_amt = match rows[row_idx].bet {
+                        .Some(b) => b.amount
+                        .None => 0.0
+                    }
+                    if push {
+                        rows[row_idx].result = .Some(.Push)
+                        rows[row_idx].pnl = 0.0
+                        rows[row_idx].units = 0.0
+                    } else {
+                        rows[row_idx].result = .Some(.Loss)
+                        rows[row_idx].pnl = if e.nb { 0.0 } else { -bet_amt }
+                        if e.nb { rows[row_idx].no_bet = true }
+                        rows[row_idx].units = rows[row_idx].pnl / set.cfg.unit
+                        let is_ladder_prog = set.cfg.prog == .FibLadder || set.cfg.prog == .FibClimber
+                        if !e.nb && is_ladder_prog && fib_bank_of(set.cfg) > 0u8 {
+                            st.session_bank_profit += rows[row_idx].pnl / set.cfg.unit
+                        }
+                    }
+                }
+            } else if st.cooldown > 0u8 {
+                rows[row_idx].in_cooldown = true
+            }
+            continue
+        }
+
+        let side: Side = match e.side {
+            .Some(s) => s
+            .None => continue
+        }
+        let push = false
+
+        if st.set is .None && st.continuation is .Some(cont0) {
+            let cont = cont0.clone()
+            let expected = bet_for(cont, cont.step)
+            let confirmed = false
+            if !e.nb && e.wager is .Some(w) {
+                if w is .Observed { currency: _c, bets: bs } {
+                    let expected_str = if expected.side == .A { "A" } else { "B" }
+                    for bi in 0..bs.len() {
+                        if bs[bi].market == expected_str && bs[bi].amount > 0.0 {
+                            confirmed = true
+                            break
+                        }
+                    }
+                }
+            }
+            if confirmed {
+                let bi = cont.bust_index
+                let cont_recovery_state = cont.recovery_state
+                rows[bi].continued = true
+                st.recovery_state = cont_recovery_state
+                st.set = .Some(cont)
+                st.continuation = .None
+                st.cooldown = 0u8
+            } else {
+                st.continuation = .None
+            }
+        }
+
+        if st.set is .Some(set0) {
+            let s = set0.clone()
+            if s.delay_left > 0u8 {
+                let expected_bet_side = continuation_side(s.pattern, s.factor, s.delay_elapsed)
+                rows[row_idx].set_no = .Some(s.no)
+                if !push && side == expected_bet_side {
+                    rows[row_idx].role = .FactorBreak
+                    rows[row_idx].set_end = .Some(.DelayBreak)
+                    rows[row_idx].set_no = .Some(s.no)
+                    rows[row_idx].pattern = .Some(abstract_pattern(s.pattern))
+                    rows[row_idx].pnl = 0.0
+                    st.seq.push(side)
+                    st.set = .None
+                    st.recovery_state = .None
+                    st.ladder_level = 0u8
+                    st.session_bank_profit = 0.0
+                    st.cooldown = 0u8
+                    continue
+                }
+                rows[row_idx].role = .FactorWait
+                rows[row_idx].delay_left = s.delay_left
+                let updated = s
+                updated.delay_left -= 1u8
+                updated.delay_elapsed += 1u64
+                st.set = .Some(updated)
+                st.seq.push(side)
+                continue
+            }
+
+            let bet = bet_for(s, s.step)
+            let applied_bet = if e.manual_amount is .Some(manual) {
+                if std.f64.is_finite(manual) && manual >= 0.0 {
+                    let b = bet
+                    b.amount = manual
+                    b.mult = js_round((manual / s.cfg.unit) * 100.0) / 100.0
+                    b
+                } else {
+                    bet
+                }
+            } else {
+                bet
+            }
+            rows[row_idx].role = .Bet
+            rows[row_idx].bet = .Some(applied_bet)
+            s.played_mults.push(applied_bet.mult)
+            rows[row_idx].set_no = .Some(s.no)
+            if s.recovery is .Some(rec) { rows[row_idx].recovery = .Some(rec) }
+            let win = !push && !e.loss_all && side == applied_bet.side
+            rows[row_idx].result = .Some(if push { .Push } else if win { .Win } else { .Loss })
+            let payout = s.cfg.payout
+            rows[row_idx].pnl = if push {
+                0.0
+            } else if win {
+                applied_bet.amount * payout
+            } else {
+                -applied_bet.amount
+            }
+            if e.nb {
+                rows[row_idx].no_bet = true
+                rows[row_idx].pnl = 0.0
+            }
+            rows[row_idx].units = rows[row_idx].pnl / s.cfg.unit
+
+            let is_ladder_prog = s.cfg.prog == .FibLadder || s.cfg.prog == .FibClimber
+            if !e.nb && is_ladder_prog && fib_bank_of(s.cfg) > 0u8 {
+                st.session_bank_profit += rows[row_idx].pnl / s.cfg.unit
+                if st.session_bank_profit >= fib_bank_of(s.cfg).to_f64() {
+                    rows[row_idx].bank_reset = true
+                    st.ladder_level = 0u8
+                    st.session_bank_profit = 0.0
+                }
+            }
+
+            s.roll_index += 1u64
+            if win {
+                rows[row_idx].set_end = .Some(.Won)
+                rows[row_idx].set_step = .Some(s.step.to_u8())
+                rows[row_idx].pattern = .Some(abstract_pattern(s.pattern))
+                rows[row_idx].raw_pattern = .Some(s.pattern.clone())
+                rows[row_idx].factor = .Some(s.factor)
+                rows[row_idx].plan = .Some(s.plan.clone())
+                rows[row_idx].set_cfg = .Some(s.cfg)
+                if !e.nb && st.recovery_state is .Some(rs0) {
+                    if rs0.sets_left > 0u8 {
+                        let rs = rs0
+                        rs.sets_left -= 1u8
+                        if rs.sets_left <= 0u8 { st.recovery_state = .None } else { st.recovery_state = .Some(rs) }
+                    }
+                }
+                if is_ladder_prog {
+                    let drop = fib_drop_of(s.cfg)
+                    st.ladder_level = if rows[row_idx].bank_reset { 0u8 } else if s.ladder_level > drop { s.ladder_level - drop } else { 0u8 }
+                }
+                st.cooldown = s.cfg.wait_win
+                st.cooldown_reason = "win"
+                st.set = .None
+            } else {
+                if !e.nb && !push && is_ladder_prog && !rows[row_idx].bank_reset {
+                    st.ladder_level = if s.ladder_level < 10u8 { s.ladder_level + 1u8 } else { 10u8 }
+                }
+                s.step += 1u64
+                if s.step >= s.plan.len() {
+                    rows[row_idx].set_end = .Some(.Bust)
+                    rows[row_idx].set_step = .Some((s.step - 1u64).to_u8())
+                    rows[row_idx].pattern = .Some(abstract_pattern(s.pattern))
+                    rows[row_idx].raw_pattern = .Some(s.pattern.clone())
+                    rows[row_idx].factor = .Some(s.factor)
+                    rows[row_idx].plan = .Some(s.plan.clone())
+                    rows[row_idx].set_cfg = .Some(s.cfg)
+                    st.continuation = .Some(continue_set(s, st.ladder_level, row_idx, st.recovery_state))
+                    st.cooldown = s.cfg.wait_bust
+                    st.cooldown_reason = "bust"
+                    if s.recovery is .Some(_) {
+                        st.recovery_state = .None
+                    } else {
+                        let rec_target = if is_ladder_prog || s.cfg.prog == .Fib { 0u8 } else { s.cfg.recovery }
+                        if rec_target > 0u8 {
+                            let base_risk: f64 = 0.0
+                            for k in 0..s.plan.len() {
+                                base_risk += progression_mult(s.cfg.prog, k)
+                            }
+                            let rec_mult = if rec_target == 1u8 {
+                                base_risk + 1.0
+                            } else {
+                                std.f64.ceil(base_risk / rec_target.to_f64())
+                            }
+                            let rp = recovery_profit(s.cfg, rec_mult, st.ladder_level)
+                            st.recovery_state = .Some(RecoveryState {
+                                target: rec_target
+                                sets_left: rec_target
+                                rec_mult: rec_mult
+                                profit_per_win: rp.profit_per_win
+                                profit_min: rp.profit_min
+                                profit_max: rp.profit_max
+                            })
+                        } else {
+                            st.recovery_state = .None
+                        }
+                    }
+                    st.set = .None
+                } else {
+                    if is_ladder_prog { s.ladder_level = st.ladder_level }
+                    st.set = .Some(s)
+                }
+            }
+            st.seq.push(side)
+            continue
+        }
+
+        if st.cooldown > 0u8 {
+            rows[row_idx].role = .Cooldown
+            rows[row_idx].cooldown_left = st.cooldown
+            rows[row_idx].cooldown_reason = .Some(st.cooldown_reason.clone())
+            st.cooldown -= 1u8
+            st.seq.push(side)
+            continue
+        }
+
+        let n: u64 = if e.cfg.n >= 4u8 { e.cfg.n.to_u64() } else { cur_cfg.n.to_u64() }
+        if st.seq.len() >= n {
+            let pattern = Vec.with_capacity<Side>(n)
+            let start = st.seq.len() - n
+            for k in start..st.seq.len() { pattern.push(st.seq[k]) }
+            let set_cfg = e.cfg
+            set_cfg.recovery = if is_ladder(e.cfg.prog) || e.cfg.prog == .Fib { 0u8 } else { e.cfg.recovery }
+            set_cfg.fib_drop = fib_drop_of(e.cfg)
+            set_cfg.fib_bank = .Some(fib_bank_of(e.cfg))
+            if st.recovery_state is .Some(rs0) {
+                if set_cfg.recovery != rs0.target { st.recovery_state = .None }
+            }
+            let rec_mult: f64 = 1.0
+            let rec_info: Option<RecoveryInfo> = .None
+            if st.recovery_state is .Some(rs) {
+                if rs.sets_left > 0u8 {
+                    rec_mult = rs.rec_mult
+                    rec_info = .Some(recovery_state_info(rs))
+                }
+            }
+            st.set_no += 1u64
+            let plan = bet_plan(pattern, side, set_cfg.wait_bet.to_u64())
+            let new_set = ActiveSet {
+                no: st.set_no
+                pattern: pattern
+                factor: side
+                plan: plan
+                cfg: set_cfg
+                step: 0u64
+                roll_index: 0u64
+                played_mults: []
+                ladder_level: st.ladder_level
+                rec_mult: rec_mult
+                recovery: rec_info
+                delay_left: set_cfg.wait_bet
+                delay_elapsed: 0u64
+                pattern_offset: set_cfg.wait_bet.to_u64()
+                continuing: false
+                bust_index: 0u64
+                recovery_state: st.recovery_state
+            }
+            rows[row_idx].role = .Factor
+            rows[row_idx].set_no = .Some(new_set.no)
+            rows[row_idx].pattern = .Some(abstract_pattern(new_set.pattern))
+            rows[row_idx].plan = .Some(new_set.plan.clone())
+            st.set = .Some(new_set)
+        }
+        st.seq.push(side)
+    }
+
+    let next = compute_next(st, rows, cur_cfg)
+    RunResult { rows: rows, next: next }
+}
+
+fn compute_next(st: EngineState, rows: Vec<Row>, cur_cfg: Config) -> Advice {
+    let rec_info: Option<RecoveryInfo> = if st.recovery_state is .Some(rs) {
+        .Some(recovery_state_info(rs))
+    } else {
+        .None
+    }
+    let next_prog = if st.set is .Some(s) { s.cfg.prog } else { cur_cfg.prog }
+    let is_ladder_next = is_ladder(next_prog)
+    let cur_lvl: u8 = if is_ladder_next {
+        if st.set is .Some(s) { s.ladder_level } else { st.ladder_level }
+    } else {
+        0u8
+    }
+    let next_cfg = if st.set is .Some(s) { s.cfg } else { cur_cfg }
+    let drop_val = fib_drop_of(next_cfg)
+    let drop_lvl = if cur_lvl > drop_val { cur_lvl - drop_val } else { 0u8 }
+    let climb_lvl = if cur_lvl < 10u8 { cur_lvl + 1u8 } else { 10u8 }
+    let ladder_info: Option<LadderInfo> = if is_ladder_next {
+        .Some(LadderInfo {
+            level: cur_lvl
+            step: cur_lvl + 1u8
+            mult: fib_at(cur_lvl.to_u64())
+            drop_mult: fib_at(drop_lvl.to_u64())
+            climb_mult: fib_at(climb_lvl.to_u64())
+            is_climber: next_cfg.prog == .FibClimber
+            bank_target: fib_bank_of(next_cfg)
+            bank_profit: std.f64.max(0.0, js_round(st.session_bank_profit * 10.0) / 10.0)
+        })
+    } else {
+        .None
+    }
+
+    if st.set is .Some(set) {
+        let prog = set.cfg.prog
+        let mults = Vec.with_capacity<f64>(set.plan.len())
+        if is_ladder(prog) {
+            for i in 0..set.plan.len() {
+                if i < set.step {
+                    mults.push(set.played_mults[i])
+                } else {
+                    mults.push(progression_mult(prog, cur_lvl.to_u64() + i - set.step) * set.rec_mult)
+                }
+            }
+        } else {
+            for i in 0..set.plan.len() {
+                mults.push(progression_mult(prog, i) * set.rec_mult)
+            }
+        }
+        let roll_idx = set.roll_index
+        let active_plan = Vec.with_capacity<Side>(set.plan.len())
+        for i in 0..set.plan.len() {
+            if i < set.step {
+                active_plan.push(set.plan[i])
+            } else {
+                active_plan.push(continuation_side(set.pattern, set.factor, roll_idx + (i - set.step) + set.pattern_offset))
+            }
+        }
+        let set_lost: f64 = 0.0
+        for ri in 0..rows.len() {
+            let r = rows[ri]
+            if r.set_no is .Some(no) && no == set.no && r.role == .Bet && r.result is .Some(.Loss) && !r.no_bet {
+                set_lost += std.f64.abs(r.pnl)
+            }
+        }
+        let bet = bet_for(set, set.step)
+        return Advice {
+            phase: if set.delay_left > 0u8 { .FactorDelay } else { .Bet }
+            side: .Some(bet.side)
+            step: bet.step
+            of: bet.of
+            mult: bet.mult
+            base_mult: bet.base_mult
+            rec_mult: bet.rec_mult
+            ladder_level: bet.ladder_level
+            amount: bet.amount
+            continuation: bet.continuation
+            left: set.delay_left
+            pattern: abstract_pattern(set.pattern)
+            factor: .Some(set.factor)
+            plan: active_plan
+            mults: mults
+            set_lost: set_lost
+            recovery: set.recovery
+            ladder: ladder_info
+        }
+    } else if st.continuation is .Some(cont) {
+        let bet = bet_for(cont, cont.step)
+        let mults = Vec.with_capacity<f64>(cont.plan.len())
+        for i in 0..cont.plan.len() {
+            mults.push(progression_mult(cont.cfg.prog, i) * cont.rec_mult)
+        }
+        let plan_copy = Vec.with_capacity<Side>(cont.plan.len())
+        for i in 0..cont.plan.len() { plan_copy.push(cont.plan[i]) }
+        return Advice {
+            phase: .Continue
+            side: .Some(bet.side)
+            step: bet.step
+            of: bet.of
+            mult: bet.mult
+            base_mult: bet.base_mult
+            rec_mult: bet.rec_mult
+            ladder_level: bet.ladder_level
+            amount: bet.amount
+            continuation: true
+            optional: true
+            cooldown_left: st.cooldown
+            pattern: abstract_pattern(cont.pattern)
+            factor: .Some(cont.factor)
+            plan: plan_copy
+            mults: mults
+            recovery: cont.recovery
+            ladder: ladder_info
+        }
+    } else if st.cooldown > 0u8 {
+        Advice {
+            phase: .Cooldown
+            left: st.cooldown
+            reason: st.cooldown_reason.clone()
+            have: st.seq.len()
+            need: cur_cfg.n.to_u64()
+            recovery: rec_info
+            ladder: ladder_info
+        }
+    } else if st.seq.len() >= cur_cfg.n.to_u64() {
+        let n = cur_cfg.n.to_u64()
+        let pat = Vec.with_capacity<Side>(n)
+        for k in (st.seq.len() - n)..st.seq.len() { pat.push(st.seq[k]) }
+        Advice {
+            phase: .Factor
+            pattern: abstract_pattern(pat)
+            raw: pat
+            if_a: .Some(continuation_side(pat, .A, cur_cfg.wait_bet.to_u64()))
+            if_b: .Some(continuation_side(pat, .B, cur_cfg.wait_bet.to_u64()))
+            recovery: rec_info
+            ladder: ladder_info
+        }
+    } else {
+        let n = cur_cfg.n.to_u64()
+        let raw = Vec.with_capacity<Side>(st.seq.len())
+        let start = if st.seq.len() > n { st.seq.len() - n } else { 0u64 }
+        for k in start..st.seq.len() { raw.push(st.seq[k]) }
+        Advice {
+            phase: .Collect
+            have: st.seq.len()
+            need: n
+            raw: raw
+            recovery: rec_info
+            ladder: ladder_info
+        }
+    }
+}
+
+pub fn stats(rows: Vec<Row>, n_bets_max: u64) -> Stats {
+    let s = Stats {}
+    for i in 0..n_bets_max { s.by_step.push(0u64) }
+    let run_net: f64 = 0.0
+    for ri in 0..rows.len() {
+        let r = rows[ri]
+        if r.side is .Some(.A) { s.a += 1u64 } else if r.side is .Some(.B) { s.b += 1u64 } else { s.ties += 1u64 }
+        if r.loss_all { s.special += 1u64 }
+        if r.result is .Some(.Push) {
+            s.pushes += 1u64
+            if r.set_end is .Some(_) { s.push_ends += 1u64 }
+        }
+        if r.no_bet {
+            s.skipped += 1u64
+        } else if r.result is .Some(.Win) || r.result is .Some(.Loss) {
+            s.bets += 1u64
+            if r.bet is .Some(b) { s.wagered += b.amount }
+            if r.result is .Some(.Win) { s.bet_wins += 1u64 }
+        }
+        s.net += r.pnl
+        s.units += r.units
+        run_net += r.pnl
+        if run_net > s.peak { s.peak = run_net }
+        if s.peak - run_net > s.max_dd { s.max_dd = s.peak - run_net }
+        if (r.set_end is .Some(.Won) || r.set_end is .Some(.Bust)) && !r.continued {
+            s.sets += 1u64
+            if r.set_end is .Some(.Won) {
+                s.won += 1u64
+                let step = match r.set_step { .Some(v) => v.to_u64(), .None => 0u64 }
+                if step < s.by_step.len() { s.by_step[step] += 1u64 }
+                s.bust_streak = 0u64
+                if r.no_bet || r.result is .Some(.Push) { s.won_free += 1u64 }
+            } else {
+                s.bust += 1u64
+                s.bust_streak += 1u64
+                if s.bust_streak > s.max_bust_streak { s.max_bust_streak = s.bust_streak }
+            }
+        }
+    }
+    s.entries = rows.len()
+    s
+}
+
+fn same_session(a: Row, b: Row) -> bool {
+    a.s == b.s && a.session_no == b.session_no
+}
+
+pub fn analyze_busts(rows: Vec<Row>, max_extra: u64) -> BustAnalysis {
+    let busts = Vec.new<BustInfo>()
+    for i in 0..rows.len() {
+        let r = rows[i]
+        if r.set_end is .None || r.set_end != .Some(.Bust) || r.continued || r.raw_pattern is .None { continue }
+        let pat = r.raw_pattern ?? []
+        let n = pat.len()
+        let cfg = match r.set_cfg {
+            .Some(c) => c
+            .None => r.cfg
+        }
+        let prog = cfg.prog
+        let unit = cfg.unit
+        let rec_mult = match r.bet {
+            .Some(b) => b.rec_mult
+            .None => 1.0
+        }
+        let level: u8 = match r.bet {
+            .Some(b) => b.ladder_level
+            .None => if n >= 2u64 { (n - 2u64).to_u8() } else { 0u8 }
+        }
+        let level_after: u8 = if r.result != .Some(.Push) {
+            if level < 10u8 { level + 1u8 } else { 10u8 }
+        } else {
+            level
+        }
+        let mut_level = level_after
+        let extra_steps = Vec.new<ExtraStep>()
+        let j = i + 1u64
+        while j < rows.len() && extra_steps.len() < max_extra {
+            let sub = rows[j]
+            if !same_session(r, sub) { break }
+            if sub.side is .None { j += 1u64; continue }
+            let sub_side: Side = match sub.side { .Some(s) => s, .None => { j += 1u64; continue } }
+            let base_step: u64 = match r.bet { .Some(b) => b.step.to_u64(), .None => if n >= 2u64 { n - 2u64 } else { 0u64 } }
+            let step = base_step + 1u64 + extra_steps.len()
+            let bet_side = continuation_side(pat, r.factor ?? .A, step + cfg.wait_bet.to_u64())
+            let win = !sub.loss_all && sub_side == bet_side
+            let mult_idx = if is_ladder(prog) { mut_level.to_u64() } else { step }
+            let mult = progression_mult(prog, mult_idx) * rec_mult
+            let amount = mult * unit
+            let no_bet = sub.nb || sub.no_bet
+            let pnl = if no_bet {
+                0.0
+            } else if win {
+                amount * cfg.payout
+            } else {
+                -amount
+            }
+            extra_steps.push(ExtraStep {
+                step: step + 1u64
+                bet_side: bet_side
+                actual_side: sub_side
+                win: win
+                push: false
+                push_end: false
+                no_bet: no_bet
+                mult: mult
+                amount: amount
+                pnl: pnl
+            })
+            if win { break }
+            if is_ladder(prog) {
+                if mut_level < 10u8 { mut_level += 1u8 }
+            }
+            j += 1u64
+        }
+        let hit_on: Option<u64> = .None
+        for ei in 0..extra_steps.len() {
+            if extra_steps[ei].win || extra_steps[ei].push_end {
+                hit_on = .Some(extra_steps[ei].step)
+                break
+            }
+        }
+        let resolved = hit_on is .Some(_)
+        busts.push(BustInfo {
+            set_no: r.set_no
+            row_idx: i
+            pattern: match r.pattern { .Some(p) => p.clone(), .None => "" }
+            factor: r.factor ?? .A
+            n: n
+            prog: prog
+            unit: unit
+            extra_steps: extra_steps
+            hit_on_bet: hit_on
+            resolved: resolved
+        })
+    }
+
+    let counts = Vec.with_capacity<u64>(max_extra)
+    let pnl_impact = Vec.with_capacity<f64>(max_extra)
+    let evaluated = Vec.with_capacity<u64>(max_extra)
+    let pending = Vec.with_capacity<u64>(max_extra)
+    for _ in 0..max_extra {
+        counts.push(0u64)
+        pnl_impact.push(0.0)
+        evaluated.push(0u64)
+        pending.push(0u64)
+    }
+    let resolved_count: u64 = 0u64
+    for bi in 0..busts.len() {
+        let b = busts[bi]
+        if b.resolved {
+            if b.extra_steps.len() > 0u64 {
+                counts[b.extra_steps.len() - 1u64] += 1u64
+            }
+            resolved_count += 1u64
+        }
+        for e in 1u64..=max_extra {
+            if !b.resolved && b.extra_steps.len() < e {
+                pending[e - 1u64] += 1u64
+                continue
+            }
+            evaluated[e - 1u64] += 1u64
+            let sum: f64 = 0.0
+            let limit = if b.extra_steps.len() < e { b.extra_steps.len() } else { e }
+            for k in 0..limit { sum += b.extra_steps[k].pnl }
+            pnl_impact[e - 1u64] += sum
+        }
+    }
+    BustAnalysis {
+        total: busts.len()
+        counts_by_extra: counts
+        resolved_count: resolved_count
+        unresolved_count: busts.len() - resolved_count
+        pnl_impact: pnl_impact
+        evaluated_by_extra: evaluated
+        pending_by_extra: pending
+        busts: busts
+    }
+}
+
+pub fn simulate_delays(entries: Vec<PlayEntry>, base_cfg: Config, delays: Vec<u8>) -> Vec<DelayResult> {
+    let sessions = Vec.new<Vec<PlayEntry>>()
+    for i in 0..entries.len() {
+        let entry = entries[i].clone()
+        if sessions.len() == 0u64 {
+            let one = Vec.new<PlayEntry>()
+            one.push(entry)
+            sessions.push(one)
+            continue
+        }
+        let last_idx = sessions.len() - 1u64
+        let last = sessions[last_idx].clone()
+        let first = last[0]
+        if first.s == entry.s && first.session_no == entry.session_no {
+            last.push(entry.clone())
+            sessions[last_idx] = last
+        } else {
+            let one = Vec.new<PlayEntry>()
+            one.push(entry)
+            sessions.push(one)
+        }
+    }
+    let out = Vec.with_capacity<DelayResult>(delays.len())
+    for di in 0..delays.len() {
+        let delay = delays[di]
+        let cfg = base_cfg
+        cfg.wait_bust = delay
+        let all_rows = Vec.new<Row>()
+        let mut_last: Option<Advice> = .None
+        for si in 0..sessions.len() {
+            let session = sessions[si]
+            let mapped = Vec.with_capacity<PlayEntry>(session.len())
+            for k in 0..session.len() {
+                let entry = session[k].clone()
+                let ecfg = entry.cfg
+                ecfg.wait_bust = delay
+                entry.cfg = ecfg
+                mapped.push(entry)
+            }
+            let result = run(mapped, cfg)
+            for ri in 0..result.rows.len() { all_rows.push(result.rows[ri].clone()) }
+            mut_last = .Some(result.next)
+        }
+        let next: Advice = if mut_last is .Some(a) {
+            a
+        } else {
+            run(Vec.new<PlayEntry>(), cfg).next
+        }
+        out.push(DelayResult { delay: delay, stats: stats(all_rows, 6u64), next: next })
+    }
+    out
+}
+
+pub fn special_probability(game_id: GameId, rows: Vec<Row>) -> Option<SpecialProbability> {
+    if rows.len() == 0u64 { return .None }
+    if game_id == .SicBo {
+        let rolls_since: u64 = 0u64
+        let i = rows.len()
+        while i > 0u64 {
+            let idx = i - 1u64
+            let r = rows[idx]
+            if r.loss_all || r.o.triple { break }
+            rolls_since += 1u64
+            i -= 1u64
+        }
+        let avg_wait = 36u64
+        let is_overdue = rolls_since >= avg_wait
+        let is_high = rolls_since >= 45u64
+        let cum_prob = 1.0 - std.f64.pow(35.0 / 36.0, rolls_since.to_f64())
+        let cum_pct = js_round(cum_prob * 100.0).to_u64()
+        let message: Option<str> = if is_overdue {
+            .Some("${rolls_since} rolls since last triple; next-roll chance remains 1/36 (2.78%). Historical chance of at least one triple across ${rolls_since} independent rolls: ${cum_pct}%.")
+        } else {
+            .None
+        }
+        return .Some(SpecialProbability {
+            game_id: game_id
+            kind: "triple"
+            label: "Sic Bo Triple"
+            rolls_since: rolls_since
+            avg_wait: avg_wait
+            cum_pct: cum_pct
+            is_overdue: is_overdue
+            is_high: is_high
+            message: message
+        })
+    } else if game_id == .Kickoff {
+        let rolls_since: u64 = 0u64
+        let i = rows.len()
+        while i > 0u64 {
+            let idx = i - 1u64
+            let r = rows[idx]
+            let stop = r.side is .None || r.push || r.o.tie
+            if r.raw is .Some(Raw.Dice(dice)) {
+                if dice.len() == 2u64 && dice[0] == dice[1] { stop = true }
+            }
+            if stop { break }
+            rolls_since += 1u64
+            i -= 1u64
+        }
+        let avg_wait = 6u64
+        let is_overdue = rolls_since >= avg_wait
+        let is_high = rolls_since >= 9u64
+        let cum_prob = 1.0 - std.f64.pow(5.0 / 6.0, rolls_since.to_f64())
+        let cum_pct = js_round(cum_prob * 100.0).to_u64()
+        let message: Option<str> = if is_overdue {
+            .Some("${rolls_since} rolls since last tie; next-roll chance remains 1/6 (16.67%). Historical chance of at least one tie across ${rolls_since} independent rolls: ${cum_pct}%.")
+        } else {
+            .None
+        }
+        return .Some(SpecialProbability {
+            game_id: game_id
+            kind: "tie"
+            label: "Kickoff Tie"
+            rolls_since: rolls_since
+            avg_wait: avg_wait
+            cum_pct: cum_pct
+            is_overdue: is_overdue
+            is_high: is_high
+            message: message
+        })
+    }
+    .None
+}
+
+fn row_dice(r: Row) -> Vec<u8> {
+    match r.raw {
+        .Some(Raw.Dice(dice)) => dice.clone()
+        _ => Vec.new<u8>()
+    }
+}
+
+pub fn detect_triple_risk(game_id: GameId, rows: Vec<Row>, step: u8) -> Option<TripleRisk> {
+    if rows.len() == 0u64 || game_id != .SicBo { return .None }
+    let rolls_since: u64 = 0u64
+    let i = rows.len()
+    while i > 0u64 {
+        let r = rows[i - 1u64]
+        let dice = row_dice(r)
+        let is_triple = r.loss_all || r.o.triple
+        if dice.len() == 3u64 && dice[0] == dice[1] && dice[1] == dice[2] { is_triple = true }
+        if is_triple { break }
+        rolls_since += 1u64
+        i -= 1u64
+    }
+    let pair_count: u64 = 0u64
+    let start = if rows.len() > 5u64 { rows.len() - 5u64 } else { 0u64 }
+    for ri in start..rows.len() {
+        let dice = row_dice(rows[ri])
+        if dice.len() == 3u64 {
+            let triple = dice[0] == dice[1] && dice[1] == dice[2]
+            let pair = !triple && (dice[0] == dice[1] || dice[1] == dice[2] || dice[0] == dice[2])
+            if pair { pair_count += 1u64 }
+        }
+    }
+    let gap_due = rolls_since >= 30u64
+    let gap_overdue = rolls_since >= 36u64
+    let pair_clustering = pair_count >= 2u64 && rolls_since >= 15u64
+    let is_due = gap_due || pair_clustering
+    if !is_due && !gap_overdue { return .None }
+    let urgent = step >= 4u8
+    let shield_recommended = step >= 3u8 && (gap_due || pair_clustering)
+    let shield_stake: u8 = if step >= 5u8 { 2u8 } else { 1u8 }
+    let shield_message = if shield_recommended {
+        "TRIPLE SHIELD: Bet ${shield_stake}u on Any Triple (30:1) to hedge your Step ${step + 1u8} Big/Small bet."
+    } else {
+        ""
+    }
+    let pair_note = if pair_clustering {
+        if urgent {
+            " with ${pair_count} pairs in last 5 rolls"
+        } else {
+            " with frequent pairs detected"
+        }
+    } else {
+        ""
+    }
+    let message = if urgent {
+        "CRITICAL RISK (Step ${step + 1u8}): Historical gap threshold reached (${rolls_since} rolls since last triple${pair_note}). A triple will immediately bust your set at maximum stake. Strongly recommend skipping this roll."
+    } else if gap_overdue {
+        "TRIPLE OVERDUE: Historical gap threshold reached (${rolls_since} rolls since last triple vs avg 36). Suggest skipping this bet or hedging with triple shield."
+    } else {
+        "TRIPLE RISK: Historical gap threshold reached (${rolls_since} rolls since last triple${pair_note}). Suggest skipping this bet or hedging with triple shield."
+    }
+    .Some(TripleRisk {
+        due: true
+        urgent: urgent
+        rolls_since: rolls_since
+        pair_count: pair_count
+        gap_overdue: gap_overdue
+        shield_recommended: shield_recommended
+        shield_stake: shield_stake
+        shield_message: shield_message
+        message: message
+    })
+}
+
+pub fn detect_dragon(rows: Vec<Row>) -> Option<Dragon> {
+    if rows.len() < 4u64 { return .None }
+    let streak_side: Option<Side> = .None
+    let streak_len: u64 = 0u64
+    let i = rows.len()
+    while i > 0u64 {
+        let r = rows[i - 1u64]
+        if r.side is .None { i -= 1u64; continue }
+        let s: Side = match r.side { .Some(x) => x, .None => continue }
+        if streak_side is .None {
+            streak_side = .Some(s)
+            streak_len = 1u64
+        } else if streak_side is .Some(cur) && s == cur {
+            streak_len += 1u64
+        } else {
+            break
+        }
+        i -= 1u64
+    }
+    if streak_len < 4u64 { return .None }
+    let side = streak_side ?? .A
+    let anti = opp(side)
+    let action = if streak_len == 4u64 { "skip" } else if streak_len == 5u64 { "bet" } else { "watch" }
+    let side_txt = if side == .A { "A" } else { "B" }
+    let anti_txt = if anti == .A { "A" } else { "B" }
+    let message = if streak_len == 4u64 {
+        "Dragon 4 ${side_txt}s: Skip roll 5."
+    } else if streak_len == 5u64 {
+        "Dragon 5 ${side_txt}s: Bet roll 6 on ${anti_txt}."
+    } else {
+        "Dragon ${streak_len} ${side_txt}s: Caution on ${side_txt}."
+    }
+    .Some(Dragon { side: side, length: streak_len, action: action, anti_side: anti, message: message })
+}

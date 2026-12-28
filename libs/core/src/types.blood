@@ -27,18 +27,18 @@ pub enum Raw {
 
 @derive(Copy)
 pub struct Config {
-    pub n: u8
-    pub prog: Progression
-    pub unit: f64
-    pub payout: f64
-    pub wait_bust: u8
-    pub wait_win: u8
-    pub wait_bet: u8
-    pub recovery: u8
-    pub fib_drop: u8
-    pub fib_bank: Option<u8>
-    pub entry_mode: Option<EntryMode>
-    pub target_profit: Option<f64>
+    pub n: u8 = 5u8
+    pub prog: Progression = .Double
+    pub unit: f64 = 1.0
+    pub payout: f64 = 1.0
+    pub wait_bust: u8 = 0u8
+    pub wait_win: u8 = 0u8
+    pub wait_bet: u8 = 0u8
+    pub recovery: u8 = 0u8
+    pub fib_drop: u8 = 2u8
+    pub fib_bank: Option<u8> = .None
+    pub entry_mode: Option<EntryMode> = .None
+    pub target_profit: Option<f64> = .None
 }
 
 pub struct ScreenEntry {
@@ -109,4 +109,185 @@ pub struct Data {
     pub audio_feedback: bool
     pub voice_entry: bool
     pub saved_at: f64
+}
+
+
+@derive(Copy)
+pub struct Outcome {
+    pub side: Option<Side> = .None
+    pub loss_all: bool = false
+    pub total: Option<u8> = .None
+    pub triple: bool = false
+    pub red: Option<u8> = .None
+    pub blue: Option<u8> = .None
+    pub tie: bool = false
+    pub ha: Option<u8> = .None
+    pub hb: Option<u8> = .None
+    pub score_a: Option<u8> = .None
+    pub score_b: Option<u8> = .None
+    pub natural: bool = false
+}
+
+@derive(Copy, Eq)
+pub enum RowRole { Collect, Factor, FactorWait, FactorBreak, Bet, Tie, Cooldown }
+
+@derive(Copy, Eq)
+pub enum RowResult { Win, Loss, Push }
+
+@derive(Copy, Eq)
+pub enum SetEnd { Won, Bust, DelayBreak }
+
+@derive(Copy, Eq)
+pub enum NextPhase { Collect, Factor, FactorDelay, Bet, Continue, Cooldown }
+
+@derive(Copy)
+pub struct Bet {
+    pub side: Side = .A
+    pub step: u8 = 0u8
+    pub of: u8 = 0u8
+    pub mult: f64 = 1.0
+    pub base_mult: f64 = 1.0
+    pub rec_mult: f64 = 1.0
+    pub ladder_level: u8 = 0u8
+    pub amount: f64 = 1.0
+    pub continuation: bool = false
+}
+
+@derive(Copy)
+pub struct RecoveryInfo {
+    pub target: u8 = 0u8
+    pub current_set: u8 = 0u8
+    pub total_sets: u8 = 0u8
+    pub rec_mult: f64 = 1.0
+    pub profit_per_win: Option<f64> = .None
+    pub profit_min: f64 = 0.0
+    pub profit_max: f64 = 0.0
+}
+
+@derive(Copy)
+pub struct LadderInfo {
+    pub level: u8 = 0u8
+    pub step: u8 = 1u8
+    pub mult: f64 = 1.0
+    pub drop_mult: f64 = 1.0
+    pub climb_mult: f64 = 1.0
+    pub is_climber: bool = false
+    pub bank_target: u8 = 0u8
+    pub bank_profit: f64 = 0.0
+}
+
+pub struct PlayEntry {
+    pub t: f64 = 0.0
+    pub s: str = ""
+    pub session_no: Option<u64> = .None
+    pub cfg: Config = Config {}
+    pub side: Option<Side> = .None
+    pub loss_all: bool = false
+    pub raw: Option<Raw> = .None
+    pub o: Outcome = Outcome {}
+    pub nb: bool = false
+    pub wager: Option<Wager> = .None
+    pub manual_amount: Option<f64> = .None
+    pub score_hit: Option<bool> = .None
+}
+
+pub struct Row {
+    pub t: f64 = 0.0
+    pub s: str = ""
+    pub session_no: Option<u64> = .None
+    pub cfg: Config = Config {}
+    pub side: Option<Side> = .None
+    pub loss_all: bool = false
+    pub raw: Option<Raw> = .None
+    pub o: Outcome = Outcome {}
+    pub nb: bool = false
+    pub wager: Option<Wager> = .None
+    pub manual_amount: Option<f64> = .None
+    pub score_hit: Option<bool> = .None
+    pub role: RowRole = .Collect
+    pub bet: Option<Bet> = .None
+    pub result: Option<RowResult> = .None
+    pub pnl: f64 = 0.0
+    pub units: f64 = 0.0
+    pub set_end: Option<SetEnd> = .None
+    pub set_no: Option<u64> = .None
+    pub set_step: Option<u8> = .None
+    pub pattern: Option<str> = .None
+    pub raw_pattern: Option<Vec<Side>> = .None
+    pub factor: Option<Side> = .None
+    pub plan: Option<Vec<Side>> = .None
+    pub set_cfg: Option<Config> = .None
+    pub recovery: Option<RecoveryInfo> = .None
+    pub no_bet: bool = false
+    pub push: bool = false
+    pub in_cooldown: bool = false
+    pub continued: bool = false
+    pub bank_reset: bool = false
+    pub delay_left: u8 = 0u8
+    pub cooldown_left: u8 = 0u8
+    pub cooldown_reason: Option<str> = .None
+    pub eff_side: Option<Side> = .None
+}
+
+pub struct Advice {
+    pub phase: NextPhase = .Collect
+    pub side: Option<Side> = .None
+    pub step: u8 = 0u8
+    pub of: u8 = 0u8
+    pub mult: f64 = 0.0
+    pub base_mult: f64 = 0.0
+    pub rec_mult: f64 = 1.0
+    pub ladder_level: u8 = 0u8
+    pub amount: f64 = 0.0
+    pub continuation: bool = false
+    pub left: u8 = 0u8
+    pub pattern: str = ""
+    pub factor: Option<Side> = .None
+    pub raw: Vec<Side> = []
+    pub plan: Vec<Side> = []
+    pub mults: Vec<f64> = []
+    pub set_lost: f64 = 0.0
+    pub recovery: Option<RecoveryInfo> = .None
+    pub ladder: Option<LadderInfo> = .None
+    pub optional: bool = false
+    pub cooldown_left: u8 = 0u8
+    pub reason: str = ""
+    pub have: u64 = 0u64
+    pub need: u64 = 0u64
+    pub if_a: Option<Side> = .None
+    pub if_b: Option<Side> = .None
+}
+
+pub struct Stats {
+    pub entries: u64 = 0u64
+    pub a: u64 = 0u64
+    pub b: u64 = 0u64
+    pub special: u64 = 0u64
+    pub ties: u64 = 0u64
+    pub sets: u64 = 0u64
+    pub won: u64 = 0u64
+    pub bust: u64 = 0u64
+    pub by_step: Vec<u64> = []
+    pub bets: u64 = 0u64
+    pub bet_wins: u64 = 0u64
+    pub wagered: f64 = 0.0
+    pub net: f64 = 0.0
+    pub units: f64 = 0.0
+    pub peak: f64 = 0.0
+    pub max_dd: f64 = 0.0
+    pub bust_streak: u64 = 0u64
+    pub max_bust_streak: u64 = 0u64
+    pub pushes: u64 = 0u64
+    pub push_ends: u64 = 0u64
+    pub skipped: u64 = 0u64
+    pub won_free: u64 = 0u64
+}
+
+pub struct Observation {
+    pub round: str = ""
+    pub confidence: f64 = 0.0
+    pub raw: Option<Raw> = .None
+    pub result_text: str = ""
+    pub wager: Option<Wager> = .None
+    pub source: str = ""
 }

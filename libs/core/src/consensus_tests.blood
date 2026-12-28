@@ -1,0 +1,67 @@
+namespace betr.core
+
+fn consensus_test_slots(first: u8, second: u8, third: u8) -> Vec<Vec<u8>> {
+    let out = Vec.new<Vec<u8>>()
+    out.push([first, first, first])
+    out.push([second, second, second])
+    out.push([third, third, third])
+    out
+}
+fn consensus_test_reading(revision: u64, at: u64, move frame: str, move slots: Vec<Vec<u8>>) -> HistoryReading {
+    HistoryReading { revision, at, frame, slots, histories: [.Some(HistoryMask { values: [1u8, 2u8, 3u8], total: 6u8, confidence: 90.0 }), .None, .None] }
+}
+
+test "stable baseline, visual shift, stable read and oldest acknowledgement" {
+    let a = consensus_test_slots(2u8, 5u8, 8u8)
+    let b = consensus_test_slots(11u8, 2u8, 5u8)
+    let c = new_consensus(1u64)
+    let (next, _) = watch_history(c, HistorySample { revision: 1u64, at: 1000u64, frame: "a", slots: a.clone() })
+    let (next, _) = watch_history(next, HistorySample { revision: 1u64, at: 1500u64, frame: "b", slots: a.clone() })
+    let (next, _) = sync_history(next, 1500u64, 1500u64)
+    let (next, shift) = watch_history(next, HistorySample { revision: 1u64, at: 2000u64, frame: "c", slots: b.clone() })
+    assert shift.event is .Some(e) && e.id == "1"
+    assert consensus_pending(next) == 1u64
+    let (next, pending) = read_history(next, consensus_test_reading(1u64, 2000u64, "d", b.clone()))
+    assert pending.status == .Reading
+    let (ready_state, ready) = read_history(next, consensus_test_reading(1u64, 2500u64, "e", b))
+    assert ready.status == .Ready && ready.entry is .Some(entry) && entry.id == "1"
+    let (done, status) = acknowledge_history(ready_state, "1")
+    assert status.status == .Waiting && consensus_pending(done) == 0u64
+}
+
+test "layout and stale captures are rejected; retiming preserves baseline" {
+    let slots = consensus_test_slots(2u8, 5u8, 8u8)
+    let c = new_consensus(3u64)
+    let (c, stale) = watch_history(c, HistorySample { revision: 2u64, at: 10u64, frame: "x", slots: slots.clone() })
+    assert stale.status == .Stale
+    let (c, _) = watch_history(c, HistorySample { revision: 3u64, at: 10u64, frame: "x", slots: slots.clone() })
+    let (c, _) = watch_history(c, HistorySample { revision: 3u64, at: 510u64, frame: "y", slots: slots.clone() })
+    let (c, _) = sync_history(c, 510u64, 510u64)
+    let invalid = consensus_test_slots(20u8, 1u8, 1u8)
+    let (_, bad) = watch_history(c.clone(), HistorySample { revision: 3u64, at: 511u64, frame: "z", slots: invalid })
+    assert bad.status == .Stale
+    let (_, retimed) = retime_history(c, 900u64, 700u64)
+    assert retimed.status == .Waiting
+}
+
+test "two stable missed shifts recover oldest first and unknown discontinuities report a gap" {
+    let a = consensus_test_slots(2u8, 5u8, 8u8)
+    let twice = consensus_test_slots(12u8, 11u8, 2u8)
+    let c = new_consensus(1u64)
+    let (c, _) = watch_history(c, HistorySample { revision: 1u64, at: 1000u64, frame: "a", slots: a.clone() })
+    let (c, _) = watch_history(c, HistorySample { revision: 1u64, at: 1500u64, frame: "b", slots: a.clone() })
+    let (c, _) = sync_history(c, 1500u64, 1500u64)
+    let (c, first) = watch_history(c, HistorySample { revision: 1u64, at: 2000u64, frame: "c", slots: twice.clone() })
+    assert first.status == .Waiting
+    let (c, second) = watch_history(c, HistorySample { revision: 1u64, at: 2500u64, frame: "d", slots: twice })
+    assert second.event is .Some(_)
+    assert consensus_pending(c) == 2u64
+    let unknown = consensus_test_slots(12u8, 13u8, 14u8)
+    let c = new_consensus(2u64)
+    let (c, _) = watch_history(c, HistorySample { revision: 2u64, at: 1000u64, frame: "a", slots: a.clone() })
+    let (c, _) = watch_history(c, HistorySample { revision: 2u64, at: 1500u64, frame: "b", slots: a })
+    let (c, _) = sync_history(c, 1500u64, 1500u64)
+    let (c, _) = watch_history(c, HistorySample { revision: 2u64, at: 2000u64, frame: "c", slots: unknown.clone() })
+    let (_, gap) = watch_history(c, HistorySample { revision: 2u64, at: 2500u64, frame: "d", slots: unknown })
+    assert gap.status == .Gap
+}

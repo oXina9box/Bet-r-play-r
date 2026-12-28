@@ -860,3 +860,48 @@ pub fn encode(data: Data) -> str {
     out.push_str("}")
     out.to_str() ?? ""
 }
+
+pub fn decode_session_payload(text: str) -> (GameId, Vec<Entry>) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    if !check_safe_keys(text)? { fail bad_at(c, "safe keys") }
+    let game: Option<GameId> = .None
+    let entries: Option<std.json.Cursor> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "game" {
+            if game is .Some(_) { fail bad_at(f.value, "duplicate game") }
+            game = .Some(decode_game(f.value)?)
+        } else if key == "entries" {
+            if entries is .Some(_) { fail bad_at(f.value, "duplicate entries") }
+            entries = .Some(f.value)
+        } else {
+            fail bad_at(f.value, "session payload key")
+        }
+    }
+    let .Some(g) = game else { fail bad_at(c, "game") }
+    let .Some(ec) = entries else { fail bad_at(c, "entries") }
+    let out = Vec.new<Entry>()
+    let eit = ec
+    while true {
+        let next = eit.next_elem()?
+        let .Some(el) = next else { break }
+        out.push(decode_entry(el, g)?)
+    }
+    (g, out)
+}
+
+pub fn encode_session_payload(game: GameId, entries: Vec<Entry>) -> str {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"game\":")
+    push_str(mut out, game_str(game))
+    out.push_str(",\"entries\":[")
+    for i in 0..entries.len() {
+        if i > 0u64 { out.push_str(",") }
+        push_entry(mut out, entries[i])
+    }
+    out.push_str("]}")
+    out.to_str() ?? ""
+}

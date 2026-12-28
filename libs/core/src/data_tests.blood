@@ -17,6 +17,10 @@ fn rejects(text: str) -> bool {
     try { let _d = decode(text)?; false } catch { std.json.Bad { .. } => true }
 }
 
+fn rejects_session(text: str) -> bool {
+    try { let _p = decode_session_payload(text)?; false } catch { std.json.Bad { .. } => true }
+}
+
 fn rejects_data(d: Data) -> bool {
     try { let _v = validate(d)?; false } catch { DataError { .. } => true }
 }
@@ -260,4 +264,34 @@ test "safe keys checks reserved and depth" {
     assert !safe_keys(r#"{"a":{"prototype":1}}"#)
     assert !safe_keys(r#"{"a":{"constructor":1}}"#)
     assert !safe_keys("[")
+}
+
+test "session payload codec round-trips and rejects bad input" {
+    let entry = Entry {
+        t: 1700000000001.0
+        s: "session_1"
+        raw: .Winner(.A)
+        cfg: default_config(.Baccarat)
+        nb: .None
+        screen: .None
+        wager: .None
+        score_hit: .None
+        manual_amount: .None
+    }
+    let text = encode_session_payload(.Baccarat, [entry])
+    let (game, entries) = decode_session_payload(text)?
+    assert game == .Baccarat
+    assert entries.len() == 1u64
+    assert entries[0].t == 1700000000001.0
+    assert entries[0].s == "session_1"
+    assert encode_session_payload(game, entries) == text
+    // Entries may precede game in the object.
+    let reordered = "{\"entries\":[],\"game\":\"sicbo\"}"
+    let (g2, e2) = decode_session_payload(reordered)?
+    assert g2 == .SicBo
+    assert e2.len() == 0u64
+    assert rejects_session(r#"{"entries":[]}"#)
+    assert rejects_session(r#"{"game":"poker","entries":[]}"#)
+    assert rejects_session(r#"{"game":"sicbo","entries":[],"x":1}"#)
+    assert rejects_session(r#"{"game":"sicbo","entries":[{"t":1,"s":"s1","raw":{"w":"T"},"cfg":{"n":5,"prog":"double","unit":1,"payout":1},"__proto__":{}}]}"#)
 }

@@ -1,0 +1,67 @@
+namespace betr.core
+
+@derive(Copy, Eq)
+pub enum MissedRecoveryState { Idle, Reading, Manual, Ended, Resolved }
+
+pub struct RecoverySnapshot {
+    pub state: MissedRecoveryState = .Idle
+    pub id: str = ""
+    pub detected_at: u64 = 0u64
+    pub prompt_at: u64 = 0u64
+    pub deadline: u64 = 0u64
+}
+
+pub struct RecoveryTracker {
+    pub current: RecoverySnapshot = RecoverySnapshot {}
+    pub resolved_ids: Vec<str> = []
+}
+
+pub struct RecoveryAdvance {
+    pub tracker: RecoveryTracker
+    pub prompted: bool = false
+    pub expired: bool = false
+}
+
+pub fn new_recovery() -> RecoveryTracker { RecoveryTracker {} }
+
+fn recovery_has_id(ids: Vec<str>, id: str) -> bool {
+    for old in ids { if old == id { return true } }
+    false
+}
+
+pub fn begin_recovery(move tracker: RecoveryTracker, id: str, at: u64, immediate: bool = false) -> RecoveryTracker {
+    if id.len() == 0u64 || recovery_has_id(tracker.resolved_ids, id) || tracker.current.state == .Reading || tracker.current.state == .Manual || tracker.current.state == .Ended { return tracker }
+    let prompt = if immediate { at } else { at + 3000u64 }
+    RecoveryTracker { current: RecoverySnapshot { state: .Reading, id: id.clone(), detected_at: at, prompt_at: prompt, deadline: prompt + 15000u64 }, resolved_ids: tracker.resolved_ids }
+}
+
+pub fn advance_recovery(move tracker: RecoveryTracker, at: u64) -> RecoveryAdvance {
+    if tracker.current.state != .Reading && tracker.current.state != .Manual { return RecoveryAdvance { tracker } }
+    if at >= tracker.current.deadline {
+        let next = RecoveryTracker { current: RecoverySnapshot { state: .Ended, id: tracker.current.id.clone(), detected_at: tracker.current.detected_at, prompt_at: tracker.current.prompt_at, deadline: tracker.current.deadline }, resolved_ids: tracker.resolved_ids }
+        return RecoveryAdvance { tracker: next, expired: true }
+    }
+    if tracker.current.state == .Reading && at >= tracker.current.prompt_at {
+        let next = RecoveryTracker { current: RecoverySnapshot { state: .Manual, id: tracker.current.id.clone(), detected_at: tracker.current.detected_at, prompt_at: tracker.current.prompt_at, deadline: tracker.current.deadline }, resolved_ids: tracker.resolved_ids }
+        return RecoveryAdvance { tracker: next, prompted: true }
+    }
+    RecoveryAdvance { tracker }
+}
+
+pub fn resolve_recovery(move tracker: RecoveryTracker, at: u64) -> RecoveryTracker {
+    let advanced = advance_recovery(move tracker, at)
+    if advanced.tracker.current.state != .Reading && advanced.tracker.current.state != .Manual { return advanced.tracker }
+    let ids = advanced.tracker.resolved_ids
+    if !recovery_has_id(ids, advanced.tracker.current.id) { ids.push(advanced.tracker.current.id.clone()) }
+    RecoveryTracker { current: RecoverySnapshot { state: .Resolved, id: advanced.tracker.current.id.clone(), detected_at: advanced.tracker.current.detected_at, prompt_at: advanced.tracker.current.prompt_at, deadline: advanced.tracker.current.deadline }, resolved_ids: ids }
+}
+
+pub fn stop_recovery(move tracker: RecoveryTracker) -> RecoveryTracker { RecoveryTracker { resolved_ids: tracker.resolved_ids } }
+
+pub fn restore_recovery(move tracker: RecoveryTracker, move snapshot: RecoverySnapshot, at: u64) -> RecoveryAdvance {
+    if tracker.current.state == .Ended || (recovery_has_id(tracker.resolved_ids, snapshot.id) && (snapshot.state == .Reading || snapshot.state == .Manual)) { return RecoveryAdvance { tracker } }
+    if snapshot.state != .Idle && (snapshot.id.len() == 0u64 || snapshot.prompt_at < snapshot.detected_at || snapshot.deadline <= snapshot.prompt_at) { return RecoveryAdvance { tracker } }
+    let ids = tracker.resolved_ids
+    if snapshot.state == .Resolved && !recovery_has_id(ids, snapshot.id) { ids.push(snapshot.id.clone()) }
+    advance_recovery(move RecoveryTracker { current: snapshot, resolved_ids: ids }, at)
+}

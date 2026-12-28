@@ -1,0 +1,184 @@
+namespace betr.core
+
+pub struct HistoryGroup {
+    pub kind: str
+    pub size: Option<u8>
+    pub set_no: Option<u64>
+    pub session_no: Option<u64>
+    pub session: str
+    pub pattern: Vec<Row>
+    pub factor: Option<Row>
+    pub waits: Vec<Row>
+    pub bets: Vec<Row>
+    pub rows: Vec<Row>
+    pub cfg: Config
+    pub status: str
+    index: u64
+}
+
+fn group_same_session(a: Row, b: Row) -> bool {
+    a.s == b.s && a.session_no == b.session_no
+}
+
+fn effective(row: Row) -> bool {
+    row.side is .Some(_)
+}
+
+fn set_size(factor: Row) -> u8 {
+    if factor.plan is .Some(plan) {
+        (plan.len() + 1u64).to_u8()
+    } else if factor.cfg.n > 0u8 {
+        factor.cfg.n
+    } else {
+        4u8
+    }
+}
+
+fn set_group(rows: Vec<Row>, index: u64) -> HistoryGroup {
+    let factor = rows[index]
+    let size = set_size(factor)
+    let pattern_indices = Vec.with_capacity<u64>(size.to_u64())
+    let i = index
+    while i > 0u64 && pattern_indices.len() < size.to_u64() {
+        i -= 1u64
+        if !group_same_session(rows[i], factor) { break }
+        if effective(rows[i]) { pattern_indices.push(i) }
+    }
+    let first = if pattern_indices.len() > 0u64 { pattern_indices[pattern_indices.len() - 1u64] } else { index }
+    let pattern = Vec.new<Row>()
+    let source_indices = Vec.new<u64>()
+    for j in first..index {
+        if group_same_session(rows[j], factor) && (effective(rows[j]) || rows[j].role == .Tie) {
+            source_indices.push(j)
+            pattern.push(rows[j].clone())
+        }
+    }
+    let waits = Vec.new<Row>()
+    let bets = Vec.new<Row>()
+    let wait_indices = Vec.new<u64>()
+    let bet_indices = Vec.new<u64>()
+    let j = index + 1u64
+    while j < rows.len() {
+        let row = rows[j]
+        if !group_same_session(row, factor) || row.set_no != factor.set_no { break }
+        if row.role == .FactorWait || row.role == .FactorBreak {
+            wait_indices.push(j)
+            waits.push(row.clone())
+        } else if row.role == .Bet {
+            bet_indices.push(j)
+            bets.push(row.clone())
+        } else if row.role == .Tie {
+            if row.bet is .Some(_) {
+                bet_indices.push(j)
+                bets.push(row.clone())
+            } else {
+                wait_indices.push(j)
+                waits.push(row.clone())
+            }
+        } else {
+            break
+        }
+        if row.set_end is .Some(end) {
+            let continuation = end == .Bust && j + 1u64 < rows.len() && rows[j + 1u64].bet is .Some(b) && b.continuation && rows[j + 1u64].set_no == factor.set_no
+            if !continuation { break }
+        }
+        j += 1u64
+    }
+    let indices = Vec.new<u64>()
+    for k in 0..source_indices.len() { indices.push(source_indices[k]) }
+    indices.push(index)
+    for k in 0..wait_indices.len() { indices.push(wait_indices[k]) }
+    for k in 0..bet_indices.len() { indices.push(bet_indices[k]) }
+    indices.sort()
+    let all = Vec.new<Row>()
+    for k in 0..indices.len() { all.push(rows[indices[k]].clone()) }
+    let last_index = if indices.len() > 0u64 { indices[indices.len() - 1u64] } else { index }
+    let status = if rows[last_index].set_end is .Some(end) {
+        if end == .Won { "won" } else if end == .Bust { "bust" } else { "delay-break" }
+    } else if last_index + 1u64 == rows.len() {
+        "active"
+    } else {
+        "interrupted"
+    }
+    let cfg = factor.cfg
+    cfg.n = size
+    HistoryGroup {
+        kind: "set"
+        size: .Some(size)
+        set_no: factor.set_no
+        session_no: factor.session_no
+        session: factor.s.clone()
+        pattern: pattern
+        factor: .Some(factor.clone())
+        waits: waits
+        bets: bets
+        rows: all
+        cfg: cfg
+        status: status
+        index: if source_indices.len() > 0u64 { source_indices[0] } else { index }
+    }
+}
+
+fn block_kind(row: Row) -> str {
+    if row.role == .Cooldown || row.in_cooldown { "cooldown" } else { "collect" }
+}
+
+pub fn group_rows(rows: Vec<Row>) -> Vec<HistoryGroup> {
+    let sets = Vec.new<HistoryGroup>()
+    let covered = Vec.filled<bool>(rows.len(), false)
+    for i in 0..rows.len() {
+        if rows[i].role == .Factor {
+            let group = set_group(rows, i)
+            let factor_index = i
+            // Mark source-side pattern rows too, while allowing adjacent sets to share them.
+            covered[factor_index] = true
+            for j in group.index..factor_index {
+                if group_same_session(rows[j], rows[factor_index]) && (effective(rows[j]) || rows[j].role == .Tie) {
+                    covered[j] = true
+                }
+            }
+            let gi = group
+            for j in 0..rows.len() {
+                if !group_same_session(rows[j], rows[factor_index]) || rows[j].set_no != rows[factor_index].set_no { continue }
+                if j == factor_index || rows[j].role == .FactorWait || rows[j].role == .FactorBreak || rows[j].role == .Bet || (rows[j].role == .Tie && rows[j].bet is .Some(_)) {
+                    covered[j] = true
+                }
+                if j > factor_index && (rows[j].set_end is .Some(_)) { break }
+            }
+            sets.push(gi)
+        }
+    }
+    let blocks = Vec.new<HistoryGroup>()
+    for i in 0..sets.len() { blocks.push(sets[i].clone()) }
+    let i = 0u64
+    while i < rows.len() {
+        if covered[i] { i += 1u64; continue }
+        let start = i
+        let kind = block_kind(rows[i])
+        i += 1u64
+        while i < rows.len() && !covered[i] && group_same_session(rows[start], rows[i]) && block_kind(rows[i]) == kind {
+            i += 1u64
+        }
+        let content = rows.slice(start, i)
+        let cfg = content[0].cfg
+        blocks.push(HistoryGroup {
+            kind: kind.clone()
+            size: if cfg.n > 0u8 { .Some(cfg.n) } else { .None }
+            set_no: .None
+            session_no: content[0].session_no
+            session: content[0].s.clone()
+            pattern: content.clone()
+            factor: .None
+            waits: []
+            bets: []
+            rows: content
+            cfg: cfg
+            status: if kind == "cooldown" { "cooldown" } else { "collecting" }
+            index: start
+        })
+    }
+    blocks.sort_by { a, b =>
+        if a.index < b.index { .Less } else if a.index > b.index { .Greater } else { .Equal }
+    }
+    blocks
+}
