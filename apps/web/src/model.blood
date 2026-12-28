@@ -1,0 +1,84 @@
+namespace betr.web
+
+@derive(Copy, Eq)
+enum Msg {
+    RecordA
+    RecordB
+    Draw
+    SicBo
+    Kickoff
+    TeenPatti
+    Baccarat
+    Undo
+    Clear
+    NewSession
+    NoBet
+    ScoreHit
+    Settings
+    Recorder
+    Voice
+    Confirm
+    Cancel
+    Digit(u8)
+    Rank(u8)
+    Suit(u8)
+    ClearPending
+    GroupStep(i8)
+    UnitStep(i8)
+    SetProgression(betr.core.Progression)
+    SetRecovery(u8)
+    Analysis(u8)
+    SettingsTab(u8)
+    SiteCycle
+    AddSite
+    CloseSheet
+    ToggleAudio
+    Export
+    Import
+    ResetData
+}
+
+@derive(Copy)
+struct CaptureArea {
+    x: u64
+    y: u64
+    width: u64
+    height: u64
+    source_width: u64
+    source_height: u64
+    rotation: u64
+}
+
+struct App {
+    game: betr.core.GameId = .SicBo
+    cfg: betr.core.Config = betr.core.Config { n: 5u8, prog: .Double, unit: 1.0, payout: 1.0 }
+    entries: Vec<betr.core.PlayEntry> = []
+    result: betr.core.RunResult = betr.core.RunResult { rows: [], next: betr.core.Advice {} }
+    data: betr.core.Data
+    store_etag: Option<str> = .None
+    bridge_out: Vec<str> = []
+    loaded: bool = false
+    saving: bool = false
+    save_error: Option<str> = .None
+    session_no: u64 = 1u64
+    manual_amount: Option<f64> = .None
+    pending_dice: Vec<u8> = []
+    pending_cards: Vec<str> = []
+    pending_rank: Option<str> = .None
+    no_bet: bool = false
+    score_hit: bool = false
+    settings_open: bool = false
+    settings_tab: u8 = 0u8
+    recorder_open: bool = false
+    analysis_tab: u8 = 0u8
+    capture_area: Option<CaptureArea> = .None
+    recorder_ocr_pending: bool = false
+    recorder_frame: str = ""
+    recorder_captured_at: u64 = 0u64
+    recorder_candidate: str = ""
+    recorder_candidate_at: u64 = 0u64
+    recorder_candidate_frame: str = ""
+    voice_enabled: bool = false
+    voice_listening: bool = false
+    status: str = "Ready"
+}

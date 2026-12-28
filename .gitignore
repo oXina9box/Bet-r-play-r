@@ -21,3 +21,7 @@ web/surface.wasm
 Betting_Bankroll_Sprint_Tracker.*
 live results/
 .omp/
+
+# Playwright artifacts
+tests/web/test-results/
+tests/web/playwright-report/

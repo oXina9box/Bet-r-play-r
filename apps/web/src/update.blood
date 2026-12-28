@@ -1,0 +1,521 @@
+namespace betr.web
+
+fn game_name(game: betr.core.GameId) -> str {
+    match game {
+        .SicBo => "SIC BO"
+        .Kickoff => "THE KICKOFF"
+        .TeenPatti => "TEEN PATTI"
+        .Baccarat => "BACCARAT"
+    }
+}
+
+fn phase_name(phase: betr.core.NextPhase) -> str {
+    match phase {
+        .Collect => "COLLECT"
+        .Factor => "FACTOR"
+        .FactorDelay => "FACTOR WAIT"
+        .Bet => "BET"
+        .Continue => "CONTINUE"
+        .Cooldown => "COOLDOWN"
+    }
+}
+
+fn progression_name(prog: betr.core.Progression) -> str {
+    match prog {
+        .Double => "DOUBLE"
+        .PlusOne => "PLUS ONE"
+        .Fib => "FIBONACCI"
+        .FibLadder => "FIB LADDER"
+        .FibClimber => "FIB CLIMBER"
+    }
+}
+
+fn side_name(side: Option<betr.core.Side>) -> str {
+    match side {
+        .Some(.A) => "A"
+        .Some(.B) => "B"
+        .None => "DRAW"
+    }
+}
+
+fn game_key(game: betr.core.GameId) -> str {
+    match game {
+        .SicBo => "sicbo"
+        .Kickoff => "kickoff"
+        .TeenPatti => "teenpatti"
+        .Baccarat => "baccarat"
+    }
+}
+
+fn outcome_for(game: betr.core.GameId, raw: betr.core.Raw) -> betr.core.Outcome {
+    match game {
+        .SicBo => match raw {
+            .Winner(w) => betr.core.Outcome { side: if w == .Tie { .None } else { .Some(if w == .A { .A } else { .B }) }, tie: w == .Tie }
+            _ => betr.core.sicbo_outcome(raw)
+        }
+        .Kickoff => betr.core.kickoff_outcome(raw)
+        .TeenPatti => betr.core.teenpatti_outcome(raw)
+        .Baccarat => betr.core.baccarat_outcome(raw)
+    }
+}
+
+fn load_active(mut s: App) {
+    let key = "${s.data.cur.site}:${game_key(s.data.cur.game)}"
+    let .Some(book) = s.data.books.lookup_str(key) else {
+        s.game = s.data.cur.game
+        s.entries.clear()
+        s.cfg = betr.core.default_config(s.data.cur.game)
+        recalc(mut s)
+        return
+    }
+    s.game = s.data.cur.game
+    s.session_no = if book.sessions.len() == 0u64 { 1u64 } else { book.sessions.len() }
+    s.cfg = book.cfg
+    s.entries.clear()
+    for i in 0..book.entries.len() {
+        let stored = book.entries[i]
+        let raw = stored.raw.clone()
+        let result = outcome_for(s.game, raw)
+        let side = result.side
+        s.entries.push(betr.core.PlayEntry {
+            t: stored.t
+            s: stored.s.clone()
+            cfg: stored.cfg
+            side: side
+            loss_all: result.loss_all
+            raw: .Some(raw)
+            o: result
+            nb: stored.nb ?? false
+            score_hit: stored.score_hit
+            manual_amount: stored.manual_amount
+        })
+    }
+    recalc(mut s)
+}
+
+fn sync_book(mut s: App) {
+    let entries = Vec.new<betr.core.Entry>()
+    for i in 0..s.entries.len() {
+        let source = s.entries[i]
+        let raw = match source.raw {
+            .Some(value) => value.clone()
+            .None => betr.core.Raw.Winner(match source.side {
+                .Some(.A) => .A
+                .Some(.B) => .B
+                .None => .Tie
+            })
+        }
+        entries.push(betr.core.Entry {
+            t: source.t
+            s: source.s.clone()
+            raw: raw
+            cfg: source.cfg
+            nb: .Some(source.nb)
+            screen: .None
+            wager: .None
+            score_hit: source.score_hit
+            manual_amount: source.manual_amount
+        })
+    }
+    let sessions = Vec.new<betr.core.Session>()
+    for i in 0..entries.len() {
+        let id = entries[i].s.clone()
+        let found = false
+        for j in 0..sessions.len() { if sessions[j].id == id { found = true } }
+        if !found { sessions.push(betr.core.Session { id: id, start: entries[i].t, ended_at: .None, end_reason: .None, missed_roll: .None }) }
+    }
+    let active_id = "session-${s.session_no}"
+    let active_found = false
+    for j in 0..sessions.len() { if sessions[j].id == active_id { active_found = true } }
+    if !active_found { sessions.push(betr.core.Session { id: active_id, start: if s.entries.is_empty() { 0.0 } else { s.entries[s.entries.len() - 1u64].t }, ended_at: .None, end_reason: .None, missed_roll: .None }) }
+    s.data.cur = betr.core.Cur { site: s.data.cur.site, game: s.game }
+    let key = "${s.data.cur.site}:${game_key(s.game)}"
+    s.data.books.insert(key, betr.core.Book { cfg: s.cfg, sessions: sessions, entries: entries })
+}
+
+fn json_quote(text: str) -> str {
+    std.json.encode(text)
+}
+
+fn queue_save(mut s: App) {
+    sync_book(mut s)
+    let data_json = betr.core.encode(s.data)
+    let command = std.bytes.Bytes.with_capacity(data_json.len() + 96u64)
+    command.push_str("{\"op\":\"store.save\",\"data\":")
+    command.push_str(data_json)
+    if s.store_etag is .Some(etag) {
+        command.push_str(",\"etag\":")
+        command.push_str(json_quote(etag))
+    }
+    command.push_str("}")
+    s.bridge_out.push(command.to_str() ?? "")
+    s.saving = true
+    s.save_error = .None
+}
+
+fn recalc(mut s: App) {
+    s.result = betr.core.run(s.entries, s.cfg)
+}
+
+fn persist_settings(mut s: App) {
+    if s.cfg.prog == .Fib || s.cfg.prog == .FibLadder || s.cfg.prog == .FibClimber { s.cfg.recovery = 0u8 }
+    recalc(mut s)
+    s.status = "Strategy settings updated"
+    queue_save(mut s)
+}
+
+fn select_game(mut s: App, game: betr.core.GameId, wait_win: u8) {
+    s.recorder_ocr_pending = false
+    s.recorder_frame = ""
+    s.recorder_captured_at = 0u64
+    s.recorder_candidate = ""
+    s.recorder_candidate_at = 0u64
+    s.recorder_candidate_frame = ""
+    s.data.cur = betr.core.Cur { site: s.data.cur.site, game: game }
+    load_active(mut s)
+    s.cfg.wait_win = wait_win
+    s.status = "${game_name(game)} selected"
+    recalc(mut s)
+    queue_save(mut s)
+}
+
+fn record_raw(mut s: App, raw: betr.core.Raw, outcome: betr.core.Outcome) {
+    s.entries.push(betr.core.PlayEntry {
+        t: s.entries.len().to_f64()
+        s: "session-${s.session_no}"
+        cfg: s.cfg
+        side: outcome.side
+        loss_all: outcome.loss_all
+        raw: .Some(raw.clone())
+        o: outcome
+        nb: s.no_bet
+        score_hit: .Some(s.score_hit)
+        manual_amount: s.manual_amount
+    })
+    s.pending_dice.clear()
+    s.pending_cards.clear()
+    s.pending_rank = .None
+    s.no_bet = false
+    s.score_hit = false
+    s.manual_amount = .None
+    recalc(mut s)
+    s.status = "Recorded"
+    queue_save(mut s)
+}
+
+fn record(mut s: App, side: Option<betr.core.Side>, loss_all: bool) {
+    let winner = match side {
+        .Some(.A) => betr.core.ResultSide.A
+        .Some(.B) => betr.core.ResultSide.B
+        .None => betr.core.ResultSide.Tie
+    }
+    let raw = betr.core.Raw.Winner(winner)
+    record_raw(mut s, raw, betr.core.Outcome { side: side, loss_all: loss_all, tie: side is .None })
+}
+
+fn rank_text(rank: u8) -> str {
+    match rank {
+        14u8 => "A"
+        13u8 => "K"
+        12u8 => "Q"
+        11u8 => "J"
+        10u8 => "10"
+        _ => std.text.show(rank)
+    }
+}
+
+fn add_die(mut s: App, value: u8) {
+    if value < 1u8 || value > 6u8 { return }
+    let limit = if s.game == .SicBo { 3u64 } else { 2u64 }
+    if s.pending_dice.len() >= limit { s.pending_dice.clear() }
+    s.pending_dice.push(value)
+    if s.pending_dice.len() == limit {
+        let raw = betr.core.Raw.Dice(s.pending_dice.clone())
+        record_raw(mut s, raw, outcome_for(s.game, raw))
+    } else {
+        s.status = "Die ${s.pending_dice.len()} of ${limit}"
+    }
+}
+
+fn add_rank(mut s: App, value: u8) {
+    if value < 2u8 || value > 14u8 { return }
+    s.pending_rank = .Some(rank_text(value))
+    s.status = "Rank ${rank_text(value)} selected"
+}
+
+fn add_suit(mut s: App, value: u8) {
+    let .Some(rank) = s.pending_rank else { s.status = "Select a rank first"; return }
+    let suit = match value {
+        0u8 => "h"
+        1u8 => "s"
+        2u8 => "c"
+        3u8 => "d"
+        _ => return
+    }
+    let card = "${rank}${suit}"
+    if s.game == .TeenPatti {
+        for i in 0..s.pending_cards.len() {
+            if s.pending_cards[i] == card { s.status = "Card already entered"; return }
+        }
+    }
+    s.pending_cards.push(card)
+    s.pending_rank = .None
+    if s.pending_cards.len() == 6u64 {
+        let raw = betr.core.Raw.Cards { cards: s.pending_cards.clone(), order: .Grouped }
+        record_raw(mut s, raw, outcome_for(s.game, raw))
+        return
+    }
+    if s.game == .Baccarat && s.pending_cards.len() >= 4u64 {
+        let table = betr.core.baccarat_tableau(s.pending_cards)
+        if table.complete {
+            let raw = betr.core.Raw.Cards { cards: s.pending_cards.clone(), order: .Grouped }
+            record_raw(mut s, raw, outcome_for(s.game, raw))
+            return
+        }
+    }
+    s.status = "Card ${s.pending_cards.len()} entered"
+}
+
+fn undo_entry(mut s: App) {
+    if s.entries.len() > 0u64 {
+        let last = try { s.entries.pop()? } catch { std.NotFound { .. } => betr.core.PlayEntry {} }
+        s.no_bet = last.nb
+        s.score_hit = last.score_hit ?? false
+        s.manual_amount = last.manual_amount
+        recalc(mut s)
+        s.status = "Last result undone"
+        queue_save(mut s)
+    }
+}
+
+fn clear_session(mut s: App) {
+    s.entries.clear()
+    s.session_no = 1u64
+    recalc(mut s)
+    s.status = "Session cleared"
+    queue_save(mut s)
+}
+
+fn new_session(mut s: App) {
+    s.session_no += 1u64
+    s.no_bet = false
+    s.score_hit = false
+    s.manual_amount = .None
+    recalc(mut s)
+    s.status = "New session"
+    queue_save(mut s)
+}
+
+fn cycle_site(mut s: App) {
+    if s.data.sites.len() == 0u64 { s.status = "No sites configured"; return }
+    let index = 0u64
+    for i in 0..s.data.sites.len() {
+        if s.data.sites[i].id == s.data.cur.site { index = i; break }
+    }
+    let next = (index + 1u64) % s.data.sites.len()
+    let site_id = s.data.sites[next].id.clone()
+    s.data.cur.site = site_id
+    load_active(mut s)
+    s.status = "Site ${s.data.cur.site}"
+    queue_save(mut s)
+}
+
+fn add_site(mut s: App) {
+    let count = s.data.sites.len() + 1u64
+    let id = "site-${count}"
+    s.data.sites.push(betr.core.Site { id: id.clone(), name: "Site ${count}" })
+    s.data.cur.site = id.clone()
+    load_active(mut s)
+    s.status = "Site ${id} added"
+    queue_save(mut s)
+}
+
+fn reset_data(mut s: App) {
+    s.data = betr.core.create_default()
+    s.entries.clear()
+    s.pending_dice.clear()
+    s.pending_cards.clear()
+    s.pending_rank = .None
+    s.session_no = 1u64
+    s.cfg = betr.core.default_config(.SicBo)
+    s.game = .SicBo
+    s.loaded = true
+    recalc(mut s)
+    s.status = "Data reset to defaults"
+    queue_save(mut s)
+}
+
+// Commands must consume the whole transcript; parse_speech alone skips unknown words.
+fn speech_words(text: str) -> str {
+    let letters = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"]
+    let out = ""
+    for c in text.chars() {
+        if c >= 65u32 && c <= 90u32 { out.push(letters[(c - 65u32).to_u64()]) }
+        else if c >= 97u32 && c <= 122u32 { out.push(letters[(c - 97u32).to_u64()]) }
+        else if c >= 48u32 && c <= 57u32 { out.push(std.text.show(c - 48u32)) }
+        else { out.push(" ") }
+    }
+    std.text.join(out.split(" ").filter(|word| !word.is_empty()), " ")
+}
+
+fn speech_result(mut s: App, text: str) -> bool {
+    let words = speech_words(text)
+    let speech = betr.core.parse_speech(text, s.game)
+    let is_command = words == "undo" || words == "go back" || words == "clear" || words == "cancel" || words == "new session" || words == "player won" || words == "p won" || words == "banker won" || words == "b won" || words == "red won" || words == "blue won" || words == "tie" || words == "push" || words == "draw" || words == "p1 won" || words == "pa won" || words == "p2 won" || words == "pb won" || words == "player 1 won" || words == "player one won" || words == "player a won" || words == "player 2 won" || words == "player two won" || words == "player b won"
+    if is_command && speech.commands.len() == 1u64 {
+        let cmd = speech.commands[0u64]
+        if cmd == "undo" { undo_entry(mut s) }
+        else if cmd == "clear" { clear_session(mut s) }
+        else if cmd == "newSession" { new_session(mut s) }
+        else if cmd == "wa" { record(mut s, .Some(.A), false) }
+        else if cmd == "wb" { record(mut s, .Some(.B), false) }
+        else if cmd == "wt" && s.game != .SicBo { record(mut s, .None, s.game == .Kickoff) }
+        else { s.status = "Speech command unavailable for this game"; return false }
+        return true
+    }
+    if speech.commands.len() > 0u64 { s.status = "Use one complete speech command at a time"; return false }
+    let parsed = betr.core.parse_entry(text, s.game)
+    if parsed.error is .Some(error) { s.status = error; return false }
+    if s.game == .SicBo || s.game == .Kickoff {
+        let limit = if s.game == .SicBo { 3u64 } else { 2u64 }
+        if s.pending_dice.len() + parsed.keys.len() > limit { s.status = "Too many dice for this roll"; return false }
+        for i in 0..parsed.keys.len() {
+            let value = std.num.parse_u64(parsed.keys[i]) ?? 0u64
+            add_die(mut s, value.to_u8())
+        }
+        return true
+    }
+    if s.pending_rank is .Some(_) { s.status = "Finish or clear the pending rank first"; return false }
+    let cards = s.pending_cards.clone()
+    if cards.len() + parsed.keys.len() > 6u64 { s.status = "Too many cards for this hand"; return false }
+    if s.game == .Baccarat && betr.core.baccarat_tableau(cards).complete { s.status = "Hand is already complete"; return false }
+    for i in 0..parsed.keys.len() {
+        let card = parsed.keys[i]
+        if s.game == .TeenPatti && cards.contains(card) { s.status = "Card already entered"; return false }
+        cards.push(card.clone())
+        let complete = cards.len() == 6u64 || (s.game == .Baccarat && cards.len() >= 4u64 && betr.core.baccarat_tableau(cards).complete)
+        if complete && i + 1u64 < parsed.keys.len() { s.status = "Too many cards for this hand"; return false }
+    }
+    for i in 0..parsed.keys.len() {
+        let card = parsed.keys[i]
+        let rank = card[0u64..card.len() - 1u64]
+        let value = if rank == "A" { 14u8 } else if rank == "K" { 13u8 } else if rank == "Q" { 12u8 } else if rank == "J" { 11u8 } else { (std.num.parse_u64(rank) ?? 0u64).to_u8() }
+        let suit = card.byte(card.len() - 1u64)
+        add_rank(mut s, value)
+        add_suit(mut s, if suit == 104u8 { 0u8 } else if suit == 115u8 { 1u8 } else if suit == 99u8 { 2u8 } else { 3u8 })
+    }
+    true
+}
+
+fn speech_state(mut s: App, state: str, error: Option<str>) -> bool {
+    if state == "started" { s.voice_listening = true; s.status = "Listening"; return true }
+    if state == "stopped" { s.voice_listening = false; s.status = "Voice stopped"; return true }
+    if state == "error" { s.voice_enabled = false; s.voice_listening = false; s.status = (error ?? "Speech recognition failed").clone(); return true }
+    s.status = "Malformed speech state"
+    false
+}
+
+fn analysis_lines(s: App) -> Vec<str> {
+    if s.analysis_tab == 0u8 {
+        let rolling = betr.core.analyze_rolling_confirmation(s.result.rows, s.result.next, s.cfg)
+        let lines = Vec.new<str>()
+        let ready = 0u64
+        for horizon in rolling.horizons {
+            if horizon.ready { ready += 1u64 }
+            lines.push("${horizon.length}R · ${horizon.status} · projects ${side_name(horizon.projected_side)}")
+        }
+        let out = Vec.new<str>()
+        out.push("ROLLING CONFIRMATION")
+        out.push("${ready} / ${rolling.total_signals} horizons ready")
+        out.push(rolling.message.clone())
+        for line in lines { out.push(line.clone()) }
+        return out
+    }
+    if s.analysis_tab == 1u8 {
+        let deep = betr.core.analyze_deep_patterns(s.result.rows)
+        if deep.count < 8u64 { return ["DEEP PATTERNS", "${deep.count} / 8 side results collected", "More results needed for formations"] }
+        let out = Vec.new<str>()
+        if deep.strongest is .Some(formation) {
+            out.push("DEEP PATTERNS · ${deep.formations.len()} found")
+            out.push(formation.label.clone())
+            out.push(formation.reason.clone())
+            for i in 1u64..deep.formations.len() {
+                if i >= 5u64 { break }
+                let item = deep.formations[i]
+                out.push("${item.label} · ${item.reason}")
+            }
+        } else {
+            out.push("DEEP PATTERNS")
+            out.push("${deep.count} side results analyzed")
+            out.push("No formation detected")
+        }
+        return out
+    }
+    if s.analysis_tab == 2u8 {
+        if s.entries.len() == 0u64 { return ["WAIT AFTER BUST · HISTORICAL REPLAY", "Record results to compare delays", "Replay is not a forecast"] }
+        let simulations = betr.core.simulate_delays(s.entries, s.cfg, [0u8, 1u8, 2u8, 3u8])
+        return ["WAIT AFTER BUST · HISTORICAL REPLAY", "0: ${simulations[0u64].stats.net}   1: ${simulations[1u64].stats.net}", "2: ${simulations[2u64].stats.net}   3: ${simulations[3u64].stats.net}  ·  Not a forecast"]
+    }
+    let stats = betr.core.pattern_stats(s.result.rows)
+    let out = Vec.new<str>()
+    out.push("STRATEGY · RECORDED SETS")
+    out.push("${progression_name(s.cfg.prog)} · GROUP ${s.cfg.n} · UNIT ${s.cfg.unit}")
+    out.push("Sets ${stats.total_sets} · Won ${stats.won} · Bust ${stats.bust} · Net ${stats.net}")
+    for i in 0..stats.patterns.len() {
+        if i >= 5u64 { break }
+        let pattern = stats.patterns[i]
+        out.push("${pattern.pattern} · played ${pattern.played} · won ${pattern.won} · bust ${pattern.bust} · net ${pattern.net}")
+    }
+    return out
+}
+
+fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .RecordA => record(mut s, .Some(.A), false)
+        .RecordB => record(mut s, .Some(.B), false)
+        .Draw => record(mut s, .None, s.game == .Kickoff)
+        .SicBo => select_game(mut s, .SicBo, 0u8)
+        .Kickoff => select_game(mut s, .Kickoff, 1u8)
+        .TeenPatti => select_game(mut s, .TeenPatti, 1u8)
+        .Baccarat => select_game(mut s, .Baccarat, 1u8)
+        .Undo => undo_entry(mut s)
+        .Clear => clear_session(mut s)
+        .NewSession => new_session(mut s)
+        .NoBet => { s.no_bet = !s.no_bet; s.status = if s.no_bet { "No Bet armed" } else { "No Bet disarmed" } }
+        .ScoreHit => if s.game == .Kickoff { s.score_hit = !s.score_hit; s.status = if s.score_hit { "Score hit armed" } else { "Score hit disarmed" } }
+        .Settings => { s.settings_open = !s.settings_open; s.recorder_open = false }
+        .Recorder => { s.recorder_open = !s.recorder_open; s.settings_open = false }
+        .SettingsTab(tab) => { if tab < 2u8 { s.settings_tab = tab } }
+        .Voice => {
+            s.voice_enabled = !s.voice_enabled
+            s.status = if s.voice_enabled { "Voice enabled" } else { "Voice disabled" }
+            s.bridge_out.push(if s.voice_enabled { "{\"op\":\"speech.start\"}" } else { "{\"op\":\"speech.stop\"}" })
+        }
+        .Confirm => { s.recorder_ocr_pending = false; s.recorder_frame = ""; s.recorder_candidate = ""; s.status = "Capture request queued"; s.bridge_out.push("{\"op\":\"capture.start\"}") }
+        .Cancel => { s.recorder_ocr_pending = false; s.recorder_frame = ""; s.recorder_candidate = ""; s.status = "Capture stopped"; s.bridge_out.push("{\"op\":\"capture.stop\"}") }
+        .Digit(value) => if s.game == .SicBo || s.game == .Kickoff { add_die(mut s, value) } else { add_rank(mut s, if value == 1u8 { 14u8 } else { value }) }
+        .Rank(value) => add_rank(mut s, value)
+        .Suit(value) => add_suit(mut s, value)
+        .ClearPending => { s.pending_dice.clear(); s.pending_cards.clear(); s.pending_rank = .None; s.status = "Pending entry cleared" }
+        .GroupStep(step) => {
+            let n = s.cfg.n.to_i8() + step
+            s.cfg.n = if n < 4i8 { 7u8 } else if n > 7i8 { 4u8 } else { n.to_u8() }
+            persist_settings(mut s)
+        }
+        .UnitStep(step) => {
+            if step > 0i8 { s.cfg.unit += 1.0 } else if s.cfg.unit > 1.0 { s.cfg.unit -= 1.0 }
+            persist_settings(mut s)
+        }
+        .SetProgression(prog) => { s.cfg.prog = prog; persist_settings(mut s) }
+        .SetRecovery(value) => { if value <= 4u8 { s.cfg.recovery = value; persist_settings(mut s) } }
+        .Analysis(tab) => { if tab < 4u8 { s.analysis_tab = tab } }
+        .SiteCycle => cycle_site(mut s)
+        .AddSite => add_site(mut s)
+        .CloseSheet => { s.settings_open = false; s.recorder_open = false }
+        .ToggleAudio => { s.data.audio_feedback = !s.data.audio_feedback; s.status = if s.data.audio_feedback { "Audio feedback on" } else { "Audio feedback off" }; queue_save(mut s) }
+        .Export => { s.bridge_out.push("{\"op\":\"file.export\"}"); s.status = "Backup export queued" }
+        .Import => { s.bridge_out.push("{\"op\":\"file.import\"}"); s.status = "Backup import queued" }
+        .ResetData => reset_data(mut s)
+    }
+    move cmds
+}

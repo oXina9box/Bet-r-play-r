@@ -1,0 +1,263 @@
+namespace betr.web
+
+struct State {
+    model: App
+    surface: ui.web.Surface<Msg>
+}
+
+fn field_text(payload: str, name: str) -> Option<str> fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(payload)
+    while true {
+        let next = cursor.next_field()?
+        let .Some(field) = next else { break }
+        if field.key_str()? == name {
+            return try { .Some(field.value.as_str()?) } catch { std.json.Bad { .. } => .None }
+        }
+    }
+    .None
+}
+
+fn capture_area_event(mut model: App, payload: str) -> bool {
+    let values = try {
+        CaptureArea {
+            x: std.json.Cursor.new(payload).field("x")?.as_u64()?
+            y: std.json.Cursor.new(payload).field("y")?.as_u64()?
+            width: std.json.Cursor.new(payload).field("width")?.as_u64()?
+            height: std.json.Cursor.new(payload).field("height")?.as_u64()?
+            source_width: std.json.Cursor.new(payload).field("sourceWidth")?.as_u64()?
+            source_height: std.json.Cursor.new(payload).field("sourceHeight")?.as_u64()?
+            rotation: std.json.Cursor.new(payload).field("rotation")?.as_u64()?
+        }
+    } catch { std.json.Bad { .. } => { model.status = "Malformed capture area"; return false } }
+    if values.width == 0u64 || values.height == 0u64 || values.source_width == 0u64 || values.source_height == 0u64 || values.x > values.source_width || values.y > values.source_height || values.width > values.source_width - values.x || values.height > values.source_height - values.y {
+        model.status = "Capture area is outside the source frame"
+        return false
+    }
+    model.capture_area = .Some(values)
+    model.status = "Capture area selected"
+    true
+}
+
+fn handle_capture_stopped(mut model: App) -> bool {
+    model.recorder_ocr_pending = false
+    model.recorder_frame = ""
+    model.recorder_candidate = ""
+    model.status = "Capture stopped"
+    true
+}
+
+fn capture_provenance_matches(model: App, payload: str) -> bool {
+    let .Some(expected) = model.capture_area else { return true }
+    let actual = try { std.json.Cursor.new(payload).field("area")? } catch { std.json.Bad { .. } => return false }
+    let values = try {
+        CaptureArea {
+            x: actual.field("x")?.as_u64()?
+            y: actual.field("y")?.as_u64()?
+            width: actual.field("width")?.as_u64()?
+            height: actual.field("height")?.as_u64()?
+            source_width: actual.field("sourceWidth")?.as_u64()?
+            source_height: actual.field("sourceHeight")?.as_u64()?
+            rotation: actual.field("rotation")?.as_u64()?
+        }
+    } catch { std.json.Bad { .. } => return false }
+    values.x == expected.x && values.y == expected.y && values.width == expected.width && values.height == expected.height && values.source_width == expected.source_width && values.source_height == expected.source_height && values.rotation == expected.rotation
+}
+
+fn handle_capture_event(mut model: App, payload: str) -> bool {
+    if !capture_provenance_matches(model, payload) {
+        model.status = "Capture area provenance does not match; review required"
+        return false
+    }
+    let image = try { field_text(payload, "image")? } catch { std.json.Bad { .. } => .None }
+    let frame = try { field_text(payload, "frameId")? } catch { std.json.Bad { .. } => .None }
+    let captured_at: Option<u64> = try { .Some(std.json.Cursor.new(payload).field("capturedAt")?.as_u64()?) } catch { std.json.Bad { .. } => .None }
+    let .Some(image) = image else { model.status = "Malformed capture observation"; return false }
+    let .Some(frame_id) = frame else { model.status = "Capture frame is not correlated; review required"; return false }
+    let .Some(at) = captured_at else { model.status = "Capture time unavailable; review required"; return false }
+    if frame_id.is_empty() { model.status = "Malformed capture frame"; return false }
+    if !image.starts_with("data:image/png;base64,") || image.len() <= 22u64 {
+        model.status = "Malformed capture image"
+        return false
+    }
+    if model.recorder_ocr_pending {
+        model.status = "OCR already pending"
+        return false
+    }
+    model.recorder_ocr_pending = true
+    model.recorder_frame = frame_id.clone()
+    model.recorder_captured_at = at
+    model.bridge_out.push("{\"op\":\"ocr.request\",\"frameId\":${json_quote(frame_id)},\"capturedAt\":${at},\"image\":${json_quote(image)}}")
+    model.status = "Reading capture for review"
+    true
+}
+
+fn recognized_result(game: betr.core.GameId, text: str) -> bool {
+    let found: Option<betr.core.VisionResult> = .None
+    for line in text.lines() {
+        let parsed = betr.core.parse_result(game, line)
+        if parsed is .Some(value) {
+            if found is .Some(old) && (old.side != value.side || old.total != value.total || old.triple != value.triple) { return false }
+            found = .Some(value)
+        }
+    }
+    if found is .Some(_) { return true }
+    betr.core.parse_result(game, text) is .Some(_)
+}
+
+fn handle_ocr_event(mut model: App, payload: str) -> bool {
+    if !model.recorder_ocr_pending { model.status = "Ignoring stale OCR result"; return false }
+    let frame = try { field_text(payload, "frameId")? } catch { std.json.Bad { .. } => .None }
+    let captured_at: Option<u64> = try { .Some(std.json.Cursor.new(payload).field("capturedAt")?.as_u64()?) } catch { std.json.Bad { .. } => .None }
+    let .Some(frame_id) = frame else { model.status = "OCR frame is not correlated; review required"; return false }
+    let .Some(at) = captured_at else { model.status = "OCR time unavailable; review required"; return false }
+    if frame_id != model.recorder_frame || at != model.recorder_captured_at {
+        model.status = "Ignoring stale OCR frame"
+        return false
+    }
+    model.recorder_ocr_pending = false
+    let data: Option<std.json.Cursor> = try { .Some(std.json.Cursor.new(payload).field("data")?) } catch { std.json.Bad { .. } => .None }
+    let .Some(data) = data else { model.status = "Malformed OCR result"; return false }
+    let text: Option<str> = try { .Some(data.field("text")?.as_str()?) } catch { std.json.Bad { .. } => .None }
+    let confidence: Option<f64> = try { .Some(data.field("confidence")?.as_f64()?) } catch { std.json.Bad { .. } => .None }
+    let .Some(text) = text else { model.status = "Malformed OCR text"; return false }
+    let .Some(confidence) = confidence else { model.status = "OCR confidence unavailable; review required"; return false }
+    if !(confidence >= 80.0 && confidence <= 100.0) {
+        model.recorder_candidate = ""
+        model.status = "OCR confidence unclear; review required"
+        return false
+    }
+    if !recognized_result(model.game, text) {
+        model.recorder_candidate = ""
+        model.status = "OCR result unclear; review required"
+        return false
+    }
+    let round = betr.core.parse_round(text)
+    let .Some(round_id) = round else { model.recorder_candidate = ""; model.status = "Round ID unclear; review required"; return false }
+    let key = "${model.data.cur.site}:${game_key(model.game)}"
+    if model.data.books.lookup_str(key) is .Some(book) {
+        for entry in book.entries {
+            if entry.screen is .Some(screen) && screen.round == round_id {
+                model.status = "Round already recorded"
+                return false
+            }
+        }
+    }
+    let identity = "${round_id}|${text}|${confidence}"
+    if model.recorder_candidate == identity && model.recorder_candidate_frame != frame_id && at >= model.recorder_candidate_at && at - model.recorder_candidate_at >= 1500u64 {
+        model.status = "Stable result and round recognized; no calibrated raw hand/roll, review required"
+    } else {
+        if model.recorder_candidate != identity || at < model.recorder_candidate_at {
+            model.recorder_candidate = identity
+            model.recorder_candidate_at = at
+        }
+        model.recorder_candidate_frame = frame_id
+        model.status = "Result and round recognized; waiting for stable read"
+    }
+    true
+}
+
+fn apply_backup(mut app: App, json: str, etag: Option<str>) -> bool {
+    if json == "null" {
+        app.data = betr.core.create_default()
+    } else {
+        let decoded: Option<betr.core.Data> = try { .Some(betr.core.decode(json)?) } catch { std.json.Bad { .. } => .None }
+        let .Some(data) = decoded else { app.status = "Backup JSON rejected"; return false }
+        app.data = data
+    }
+    app.store_etag = etag.clone()
+    load_active(mut app)
+    app.loaded = true
+    app.saving = false
+    app.save_error = .None
+    app.status = if json == "null" { "New backup ready" } else { "Backup loaded" }
+    true
+}
+
+fn handle_speech_event(mut model: App, op: u32, payload: str) -> bool {
+    if op == 5u32 {
+        let transcript = try { field_text(payload, "transcript")? } catch { std.json.Bad { .. } => .None }
+        let .Some(text) = transcript else { model.status = "Malformed speech transcript"; return false }
+        return speech_result(mut model, text)
+    }
+    if op == 6u32 {
+        let state = try { field_text(payload, "state")? } catch { std.json.Bad { .. } => .None }
+        let .Some(value) = state else { model.status = "Malformed speech state"; return false }
+        let error = try { field_text(payload, "error")? } catch { std.json.Bad { .. } => .None }
+        return speech_state(mut model, value, error)
+    }
+    false
+}
+
+@export("bridge_op")
+pub fn bridge_op(handle: u64, op: u32, ptr: [u8]) -> bool {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let payload = std.text.from_utf8_slice(ptr) catch { std.Malformed { .. } => return false }
+    if op == 1u32 || op == 8u32 {
+        let json = try { field_text(payload, "json")? } catch { std.json.Bad { .. } => .None }
+        let .Some(json_text) = json else { s.model.status = "Malformed backup event"; return false }
+        let etag = try { field_text(payload, "etag")? } catch { std.json.Bad { .. } => .None }
+        let ok = apply_backup(mut s.model, json_text, etag)
+        if ok && op == 8u32 { queue_save(mut s.model) }
+        return ok
+    }
+    if op == 2u32 {
+        s.model.store_etag = try { field_text(payload, "etag")? } catch { std.json.Bad { .. } => .None }
+        s.model.saving = false
+        s.model.save_error = .None
+        s.model.status = "Backup saved"
+    } else if op == 10u32 {
+        let message = try { field_text(payload, "message")? } catch { std.json.Bad { .. } => .None }
+        s.model.status = message.clone() ?? "Bridge request failed"
+        s.model.save_error = message
+        s.model.saving = false
+    } else if op == 3u32 {
+        return handle_capture_event(mut s.model, payload)
+    } else if op == 4u32 {
+        return handle_ocr_event(mut s.model, payload)
+    } else if op == 5u32 || op == 6u32 {
+        return handle_speech_event(mut s.model, op, payload)
+    } else if op == 11u32 {
+        return handle_capture_stopped(mut s.model)
+    } else if op == 12u32 {
+        return capture_area_event(mut s.model, payload)
+    } else if op == 13u32 {
+        s.model.status = "Capture area selection cancelled"
+    } else if op == 7u32 {
+        s.model.status = "Backup export ready"
+    } else if op == 9u32 {
+        s.model.status = "Live results synchronized"
+    } else {
+        return false
+    }
+    true
+}
+
+@export("bridge_drain")
+pub fn bridge_drain(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let total = 0u64
+    for i in 0..s.model.bridge_out.len() { total += s.model.bridge_out[i].len() + 1u64 }
+    if total == 0u64 || total > out.len() { return 0u32 }
+    let at = 0u64
+    for i in 0..s.model.bridge_out.len() {
+        let command = s.model.bridge_out[i]
+        for j in 0..command.len() { out[at] = command.byte(j); at += 1u64 }
+        out[at] = 10u8
+        at += 1u64
+    }
+    s.model.bridge_out.clear()
+    at.to_u32()
+}
+
+@export("state_json")
+pub fn state_json(handle: u64, mut out: [u8]) -> u32 {
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
+    defer { std.hot.box_put<State>(handle, move s) }
+    let stats = betr.core.stats(s.model.result.rows, 6u64)
+    let text = "{\"game\":\"${game_key(s.model.game)}\",\"site\":${json_quote(s.model.data.cur.site)},\"next\":{\"phase\":${json_quote(phase_name(s.model.result.next.phase))},\"side\":${json_quote(side_name(s.model.result.next.side))},\"step\":${s.model.result.next.step},\"amount\":${s.model.result.next.amount}},\"stats\":{\"entries\":${stats.entries},\"net\":${stats.net}},\"pending\":{\"dice\":${s.model.pending_dice.len()},\"cards\":${s.model.pending_cards.len()}},\"settings\":{\"open\":${if s.model.settings_open { "true" } else { "false" }},\"tab\":${s.model.settings_tab},\"group\":${s.model.cfg.n},\"unit\":${s.model.cfg.unit},\"progression\":\"${progression_name(s.model.cfg.prog)}\",\"recovery\":${s.model.cfg.recovery},\"audioFeedback\":${if s.model.data.audio_feedback { "true" } else { "false" }}},\"recorder\":{\"open\":${if s.model.recorder_open { "true" } else { "false" }}},\"voice\":{\"enabled\":${if s.model.voice_enabled { "true" } else { "false" }},\"listening\":${if s.model.voice_listening { "true" } else { "false" }}} ,\"toast\":${json_quote(s.model.status)},\"save\":{\"loading\":${if !s.model.loaded { "true" } else { "false" }},\"saving\":${if s.model.saving { "true" } else { "false" }},\"error\":${match s.model.save_error { .Some(e) => json_quote(e), .None => "null" }}}}"
+    if text.len() > out.len() { return 0u32 }
+    for i in 0..text.len() { out[i] = text.byte(i) }
+    text.len().to_u32()
+}

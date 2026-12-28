@@ -1,0 +1,45 @@
+namespace betr.web
+
+pub fn control_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col_surface_2()), hover_bg: .Some(col_rule()), pressed_bg: .Some(col_rule()), border: .Some(col_rule()), color: .Some(col_ink()), pad: ui.Insets.all(4.0), radius: 4.0, font: font_display(13.0) })
+}
+
+pub fn panel_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col_surface()), pad: ui.Insets.all(8.0), radius: 4.0 })
+}
+
+pub fn sheet_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col_surface()), pad: ui.Insets.all(12.0), radius: 8.0, border: .Some(col_rule()) })
+}
+
+/// Bead plate: last `entries` results as fixed-size colored beads. A = amber, B = cyan, draw = violet.
+pub fn bead_plate<Msg>(mut v: ui.View<Msg>, entries: Vec<betr.core.PlayEntry>) {
+    let start = if entries.len() > 12u64 { entries.len() - 12u64 } else { 0u64 }
+    v.row("bead-strip", ui.Box { gap: 4.0, h: .Fixed(28.0), align: .Center }, |mut v| {
+        for i in start..entries.len() {
+            let entry = entries[i]
+            let (bg, label) = match entry.side {
+                .Some(.A) => (col_amber(), "A")
+                .Some(.B) => (col_cyan(), "B")
+                .None => (col_draw(), "D")
+            }
+            let bead_st = v.style(ui.Style { bg: .Some(bg), radius: 4.0, color: .Some(col_paper()), font: font_display(12.0), pad: ui.Insets.all(2.0) })
+            v.col_ix(i - start, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: bead_st }, |mut v| {
+                v.text("bead", label, ui.StyleId.none())
+            })
+        }
+        if entries.len() == 0u64 { v.text("bead-empty", "NO RESULTS", dim_style(mut v)) }
+    })
+}
+
+pub fn dim_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(col_muted()), font: font_body(12.0) })
+}
+
+/// Top-rail save status pill: loading, saved, or error with the failure message.
+pub fn save_status_text(s: App) -> str {
+    if !s.loaded { "LOADING" }
+    else if s.save_error is .Some(message) { "SAVE ERROR ${message}" }
+    else if s.saving { "SAVING" }
+    else { "SAVED" }
+}
