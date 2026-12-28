@@ -81,8 +81,8 @@ ETag and re-apply the change.
 ## Workbook and live results
 
 ```sh
-blood build betr.workbook.cli --release -o target/betr-workbook
-./target/betr-workbook generate:tests --game sicbo --source-dir tests/fixtures/workbooks --output-dir data/bet-tests
+blood build betr.workbook.cli.main --release -o target/betr-workbook
+./target/betr-workbook generate:tests --game sicbo --rounds data/normalized-rounds.json --output-dir data/bet-tests
 bash scripts/verify-workbook.sh
 ```
 
