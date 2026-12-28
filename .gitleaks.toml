@@ -1,0 +1,10 @@
+# Scan everything except vendored Tesseract.js WASM loader assets whose
+# embedded base64/WASM strings trigger credential entropy rules.
+[extend]
+useDefault = true
+
+[[rules]]
+id = "vendored-tesseract-wasm-loader"
+description = "Allowlist vendored Tesseract.js wasm loader bundles"
+path = '''^web/vendor/tesseract/tesseract-core-.*\.wasm\.js$'''
+regex = '''(?s).*'''

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+python3 tests/non-negotiables/blood_runtime.py
 if [ -f workspace.blood ] || [ -f package.blood ]; then
   export PATH="$HOME/.blood/bin:$PATH"
   if ! command -v blood >/dev/null 2>&1; then
@@ -12,6 +13,9 @@ if [ -f workspace.blood ] || [ -f package.blood ]; then
     blood check
   fi
   blood lint
+  if [ ! -s web/surface.wasm ]; then
+    bash scripts/build-web.sh
+  fi
   blood test
   exit 0
 fi
