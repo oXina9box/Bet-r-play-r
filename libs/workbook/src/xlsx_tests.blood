@@ -1,0 +1,177 @@
+namespace betr.workbook
+
+test "new workbook reads typed rows and writes sheet layout controls" {
+    let book = Workbook.new()
+    let id = Workbook.add_sheet(mut book, "Ledger")?
+    assert id == 1u64
+    let rows: Vec<Vec<CellValue>> = [
+        [CellValue.String { value: "Date" }, CellValue.Blank, CellValue.Number { value: 12.5 }],
+        [CellValue.String { value: "Round" }, CellValue.Number { value: 7.0 }],
+    ]
+    Workbook.replace_rows(mut book, "Ledger", rows)?
+    Workbook.set_column_width(mut book, "Ledger", 1u64, 18.0)?
+    Workbook.freeze_top_row(mut book, "Ledger")?
+    Workbook.set_auto_filter(mut book, "Ledger", "A1:C2")?
+    Workbook.style_header(mut book, "Ledger")?
+    let binary = book.write()
+    let decoded = read(binary.view_of())?
+    let read_rows = Workbook.read_rows(decoded, "Ledger")?
+    assert read_rows.len() == 2u64
+    match read_rows[0][0] {
+        CellValue.String { value } => assert value == "Date"
+        _ => assert false
+    }
+    match read_rows[0][1] {
+        CellValue.Blank => {}
+        _ => assert false
+    }
+    match read_rows[0][2] {
+        CellValue.Number { value } => assert value == 12.5
+        _ => assert false
+    }
+    let xml_part = Workbook.part(decoded, "xl/worksheets/sheet1.xml")?
+    let xml = std.text.from_utf8(xml_part)?
+    assert xml.contains("width=\"18")
+    assert xml.find("<cols")? < xml.find("<sheetData")?
+    assert xml.contains("state=\"frozen\"")
+    assert xml.contains("autoFilter ref=\"A1:C2\"")
+    assert xml.contains("s=\"1\"")
+}
+
+test "fixture XLSX parts survive a read write round-trip and sheet addition" {
+    provide { std.sys.Host } {
+        let source = std.sys.Fs.read("tests/fixtures/workbooks/The_Kickoff_Tests.xlsx")?
+        let book = read(source.view_of())?
+        assert book.sheets.len() == 3u64
+        assert book.sheets[0].name == "Results"
+        assert book.sheets[1].name == "Test Options"
+        assert book.sheets[2].name == "Test Results"
+        let rows = Workbook.read_rows(book, "Results")?
+        assert rows.len() > 0u64
+        match rows[0][0] {
+            CellValue.Blank => assert false
+            _ => {}
+        }
+        let sheet = book.part("xl/worksheets/sheet1.xml")?
+        let styles = book.part("xl/styles.xml")?
+        let strings = book.part("xl/sharedStrings.xml")?
+        let opaque = book.part("docProps/core.xml")?
+        let encoded = book.write()
+        let again = read(encoded.view_of())?
+        assert again.sheets.len() == book.sheets.len()
+        assert again.sheets[0].name == book.sheets[0].name
+        assert again.sheets[1].name == book.sheets[1].name
+        assert again.sheets[2].name == book.sheets[2].name
+        assert again.part("xl/worksheets/sheet1.xml")? == sheet
+        assert again.part("xl/styles.xml")? == styles
+        assert again.part("xl/sharedStrings.xml")? == strings
+        assert again.part("docProps/core.xml")? == opaque
+        let editable = read(encoded.view_of())?
+        let replacement: Vec<Vec<CellValue>> = [[CellValue.String { value: "replacement" }]]
+        Workbook.replace_rows(mut editable, "Test Options", replacement)?
+        let preserved = std.text.from_utf8(Workbook.part(editable, "xl/worksheets/sheet2.xml")?)?
+        assert preserved.contains("<mergeCells")
+        assert preserved.contains("<sheetProtection")
+        assert preserved.contains("<pageSetup")
+        let style_before = again.part("xl/styles.xml")?
+        let added = Workbook.add_sheet(mut again, "Imported")?
+        assert added == 4u64
+        assert again.sheets[3].name == "Imported"
+        assert again.part("xl/styles.xml")? == style_before
+        let extended = read(again.write().view_of())?
+        assert extended.sheets.len() == 4u64
+        assert extended.sheets[3].name == "Imported"
+    }
+}
+
+test "shared strings and formula cached values read as typed cells" {
+    let archive = zip.Archive.new()
+    zip.Archive.put(mut archive, "xl/workbook.xml", std.bytes.of_str("<workbook xmlns:r=\"urn:r\"><sheets><sheet name=\"Data\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>").view_of(), .Stored)?
+    zip.Archive.put(mut archive, "xl/_rels/workbook.xml.rels", std.bytes.of_str("<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>").view_of(), .Stored)?
+    zip.Archive.put(mut archive, "xl/sharedStrings.xml", std.bytes.of_str("<sst><si><t>A&amp;B</t></si></sst>").view_of(), .Stored)?
+    zip.Archive.put(mut archive, "xl/worksheets/sheet1.xml", std.bytes.of_str("<worksheet><sheetData><row r=\"1\"><c r=\"A1\" t=\"s\"><v>0</v></c><c r=\"B1\"><f>1+1</f><v>2</v></c></row></sheetData></worksheet>").view_of(), .Stored)?
+    let workbook = read(archive.to_bytes().view_of())?
+    let rows = Workbook.read_rows(workbook, "Data")?
+    match rows[0][0] {
+        CellValue.String { value } => assert value == "A&B"
+        _ => assert false
+    }
+    match rows[0][1] {
+        CellValue.Number { value } => assert value == 2.0
+        _ => assert false
+    }
+}
+
+test "unknown parts can be added and survive serialization" {
+    let archive = zip.Archive.new()
+    zip.Archive.put(mut archive, "xl/workbook.xml", std.bytes.of_str("<workbook xmlns:r=\"urn:r\"><sheets><sheet name=\"One\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>").view_of(), .Stored)?
+    zip.Archive.put(mut archive, "xl/_rels/workbook.xml.rels", std.bytes.of_str("<Relationships><Relationship Id=\"rId1\" Target=\"worksheets/sheet1.xml\"/></Relationships>").view_of(), .Stored)?
+    zip.Archive.put(mut archive, "custom/vendor.bin", [0u8, 1u8, 255u8], .Stored)?
+    let book = read(archive.to_bytes().view_of())?
+    assert book.sheets.len() == 1u64
+    let part = book.part("custom/vendor.bin")?
+    assert part == [0u8, 1u8, 255u8]
+    let again = read(book.write().view_of())?
+    assert again.part("custom/vendor.bin")? == part
+}
+test "formula expressions and cached values survive a workbook round-trip" {
+    let book = Workbook.new()
+    Workbook.add_sheet(mut book, "Formulas")?
+    let cells: Vec<Vec<Cell>> = [
+        [
+            Cell { value: CellValue.Formula { expression: "1+2", result: .Some(FormulaResult.Number { value: 3.0 }) }, style_id: .Some(1u64) },
+            Cell { value: CellValue.Formula { expression: "IF(TRUE,\"ready\",\"\")", result: .Some(FormulaResult.String { value: "ready" }) } },
+            Cell { value: CellValue.Formula { expression: "IF(FALSE,1,\"\")", result: .Some(.Blank) } },
+            Cell { value: CellValue.Formula { expression: "1+1", result: .None } },
+        ],
+    ]
+    Workbook.replace_cells(mut book, "Formulas", cells)?
+    let decoded = read(book.write().view_of())?
+    let formulas = Workbook.read_cells(decoded, "Formulas")?
+    assert formulas[0][0].style_id == .Some(1u64)
+    match formulas[0][0].value {
+        CellValue.Formula { expression, result } => {
+            assert expression == "1+2"
+            assert result == .Some(FormulaResult.Number { value: 3.0 })
+        }
+        _ => assert false
+    }
+    match formulas[0][1].value {
+        CellValue.Formula { result } => assert result == .Some(FormulaResult.String { value: "ready" })
+        _ => assert false
+    }
+    match formulas[0][2].value {
+        CellValue.Formula { result } => assert result == .Some(.Blank)
+        _ => assert false
+    }
+    match formulas[0][3].value {
+        CellValue.Formula { result } => assert result.is_none()
+        _ => assert false
+    }
+    let cached = Workbook.read_rows(decoded, "Formulas")?
+    match cached[0][0] {
+        CellValue.Number { value } => assert value == 3.0
+        _ => assert false
+    }
+    match cached[0][1] {
+        CellValue.String { value } => assert value == "ready"
+        _ => assert false
+    }
+}
+
+test "row replacement retains input styles and their protection references" {
+    provide { std.sys.Host } {
+        let source = std.sys.Fs.read("tests/fixtures/workbooks/The_Kickoff_Tests.xlsx")?
+        let book = read(source.view_of())?
+        let before = Workbook.read_cells(book, "Test Options")?
+        let input_style = before[11][1].style_id
+        assert input_style.is_some()
+        let values = Workbook.read_rows(book, "Test Options")?
+        Workbook.replace_rows(mut book, "Test Options", values)?
+        let after = Workbook.read_cells(book, "Test Options")?
+        assert after[11][1].style_id == input_style
+        let xml_part = Workbook.part(book, "xl/styles.xml")?
+        let styles = std.text.from_utf8(xml_part)?
+        assert styles.contains("<protection locked=\"0\"")
+    }
+}

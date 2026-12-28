@@ -1,0 +1,88 @@
+namespace betr.workbook
+
+/// Compact betting-workbook history field -> Results column (0-based), fixed by the compact
+/// layout: raw->D(3), session->E(4), loss-all->F(5), key->G(6), round-id->H(7),
+/// outcome->I(8), timestamp->J(9). Results data begins at row 5 (index 4).
+const HISTORY_COLS: [u64; 7] = [3u64, 4u64, 5u64, 6u64, 7u64, 8u64, 9u64]
+
+/// Refresh the imported history in a compact betting-test workbook (Sic Bo, Teen Patti,
+/// Baccarat) while retaining its formulas, configuration inputs, rules, overrides, custom
+/// ladders, and saved reviews. Formula caches are cleared so LibreOffice/Excel recalculates
+/// the ledgers and comparison from the new history. This mirrors the legacy `sync:tests`
+/// refresh path, which reads the existing compact workbook and replaces only the history.
+pub fn refresh_betting_workbook(template: [u8], rounds: Vec<KickoffRound>, source: str) -> Vec<u8> fails { zip.Error, xml.Error, std.Overflow, std.Malformed } {
+    let workbook = read(template)?
+    let names = Vec.new<str>()
+    for sheet in workbook.sheets { names.push(sheet.name.clone()) }
+    if !names.contains("Results") || !names.contains("Configurations") || !names.contains("Config Results") { fail zip.Error.Malformed }
+    let settings = Workbook.read_cells(workbook, "Configurations")?
+    if settings.len() == 0u64 || settings[0].len() <= 25u64 { fail zip.Error.Malformed }
+    let marker = match settings[0][25].value {
+        CellValue.String { value } => value
+        _ => fail zip.Error.Malformed
+    }
+    if marker != "BET_R_COMPACT_V1" { fail zip.Error.Malformed }
+
+    let mut_results = Workbook.read_cells(workbook, "Results")?
+    if mut_results.len() < 5u64 { fail zip.Error.Malformed }
+    let capacity = mut_results.len() - 4u64
+    if rounds.len() > capacity { fail zip.Error.Malformed }
+    // Source label lives in Results!A3 (mapped from the legacy Guide!B2).
+    pad_row(mut mut_results[2], 1u64)
+    mut_results[2][0].value = CellValue.String { value: source.clone() }
+    for index in 0u64..capacity {
+        let row = index + 4u64
+        if index < rounds.len() {
+            let round = rounds[index]
+            if round.outcome != "A" && round.outcome != "B" && round.outcome != "D" { fail zip.Error.Malformed }
+            pad_row(mut mut_results[row], 10u64)
+            // Round number (A) is a plain value; time (B) and outcome label (C) stay formulas.
+            mut_results[row][0].value = CellValue.Number { value: (index + 1u64).to_f64() }
+            let fields = [
+                CellValue.String { value: round.raw.clone() },
+                CellValue.String { value: round.session.clone() },
+                CellValue.String { value: if round.loss_all { "TRUE" } else { "FALSE" } },
+                CellValue.String { value: round.key.clone() },
+                CellValue.Number { value: round.round_id.to_f64() },
+                CellValue.String { value: round.outcome.clone() },
+                CellValue.Number { value: round.timestamp.to_f64() },
+            ]
+            for f in 0u64..7u64 {
+                let col = HISTORY_COLS[f]
+                mut_results[row][col].value = fields[f].clone()
+            }
+        } else {
+            for c in 0u64..mut_results[row].len() {
+                match mut_results[row][c].value {
+                    .Formula { expression, .. } => mut_results[row][c].value = CellValue.Formula { expression: expression.clone(), result: .None }
+                    _ => mut_results[row][c].value = CellValue.Blank
+                }
+            }
+        }
+    }
+    clear_formula_caches(mut mut_results)
+    Workbook.replace_cells(mut workbook, "Results", mut_results)?
+
+    let mut_output = Workbook.read_cells(workbook, "Config Results")?
+    clear_formula_caches(mut mut_output)
+    Workbook.replace_cells(mut workbook, "Config Results", mut_output)?
+
+    let mut_settings = Workbook.read_cells(workbook, "Configurations")?
+    clear_formula_caches(mut mut_settings)
+    Workbook.replace_cells(mut workbook, "Configurations", mut_settings)?
+    workbook.write()
+}
+
+priv fn clear_formula_caches(mut cells: Vec<Vec<Cell>>) {
+    for r in 0u64..cells.len() {
+        for c in 0u64..cells[r].len() {
+            if cells[r][c].value is .Formula { expression, .. } {
+                cells[r][c].value = CellValue.Formula { expression: expression.clone(), result: .None }
+            }
+        }
+    }
+}
+
+priv fn pad_row(mut row: Vec<Cell>, width: u64) {
+    while row.len() < width { row.push(Cell { value: .Blank }) }
+}
