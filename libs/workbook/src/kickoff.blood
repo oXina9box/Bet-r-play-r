@@ -111,6 +111,7 @@ pub enum KickoffColorResult { Win, Loss }
 pub enum KickoffGroupEnd { Win, Bust, Skipped }
 
 /// One player's progression state. Amounts are integer cents.
+@derive(Copy)
 pub struct KickoffProgress {
     pub group: u64 = 1u64
     pub position: u64 = 1u64
@@ -122,8 +123,8 @@ pub struct KickoffProgress {
 /// Transition after an eligible player's settled color wager. A Draw is a color loss;
 /// the caller supplies `won = false` for both players on a Draw. `next_amount = None`
 /// repeats the current wager, while `Some(0)` explicitly turns it off.
-pub fn kickoff_advance(state: KickoffProgress, group_size: u64, eligible: bool, won: bool, next_amount: Option<u64>, win_action: KickoffWinAction, wait_win: u64, wait_bust: u64) -> (KickoffProgress, Option<KickoffColorResult>, Option<KickoffGroupEnd>) {
-    let next = state.clone()
+priv fn kickoff_advance(state: KickoffProgress, group_size: u64, eligible: bool, won: bool, next_amount: Option<u64>, win_action: KickoffWinAction, wait_win: u64, wait_bust: u64) -> (KickoffProgress, Option<KickoffColorResult>, Option<KickoffGroupEnd>) {
+    let next = state
     if !eligible {
         if next.wait > 0u64 { next.wait -= 1u64 }
         return (next, .None, .None)

@@ -2,7 +2,7 @@ namespace betr.analysis
 
 test "Kickoff baseline canonical continuous and session totals" {
     provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("tests/fixtures/data/betrplayr.json")?
+        let text = try { std.sys.Fs.read_text("tests/fixtures/data/betrplayr.json")? } catch { std.sys.IoError { .. } => std.sys.Fs.read_text("data/betrplayr.json")?, _ => ? }
         let data = betr.core.decode(text)?
         let book = data.books.get("shuff:kickoff") catch { NotFound { .. } => return }
         let rows = Vec.new<Colour>()
@@ -15,7 +15,7 @@ test "Kickoff baseline canonical continuous and session totals" {
         }
         for entry in book.entries {
             if indices.lookup(entry.s) is .Some(index) {
-                let outcome = betr.core.kickoff_outcome(entry.raw.clone())
+                let outcome = betr.core.kickoff_outcome(entry.raw)
                 let colour = if outcome.tie { Colour.Draw } else if outcome.side is .Some(.A) { Colour.A } else { Colour.B }
                 rows.push(colour)
                 sessions[index].push(colour)

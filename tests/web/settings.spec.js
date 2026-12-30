@@ -46,6 +46,7 @@ test.describe('Settings and data sheet', () => {
     state = await readState(page);
     expect(state.settings.audioFeedback).toBe(true);
     await clickControl(page, 'RESET');
+    await clickControl(page, 'CONFIRM RESET');
     state = await readState(page);
     expect(state.stats.entries).toBe(0);
     expect(state.game).toBe('sicbo');

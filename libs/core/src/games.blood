@@ -20,8 +20,10 @@ pub fn sicbo_outcome(raw: Raw) -> Outcome {
         }
         .SicBoWinner { w, total } => {
             let triple = w == .Tie
-            Outcome { side: .Some(if total >= 11u8 { .A } else { .B }), loss_all: triple, total: .Some(total), triple: triple }
+            let side: Side = if triple { if total >= 11u8 { .A } else { .B } } else if w == .A { .A } else { .B }
+            Outcome { side: .Some(side), loss_all: triple, total: .Some(total), triple: triple }
         }
+        .Winner(w) => Outcome { side: .Some(if w == .A { .A } else { .B }), loss_all: w == .Tie, triple: w == .Tie }
         _ => Outcome {}
     }
 }
@@ -113,11 +115,10 @@ pub fn teenpatti_outcome(raw: Raw) -> Outcome {
 }
 
 pub fn baccarat_value(card: str) -> u8 {
-    let rank = card[0..card.len() - 1u64]
-    if rank == "A" { return 1u8 }
-    if rank == "10" || rank == "J" || rank == "Q" || rank == "K" { return 0u8 }
-    let value = std.num.parse_u64(rank) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
-    value.to_u8()
+    let rank = card_rank(card)
+    if rank == 14u8 { return 1u8 }
+    if rank >= 2u8 && rank <= 9u8 { return rank }
+    0u8
 }
 
 fn baccarat_score(cards: Vec<str>) -> u8 {
@@ -146,7 +147,7 @@ pub fn baccarat_tableau(cards: Vec<str>) -> BaccaratTableau {
         bs <= 2u8 || (bs == 3u8 && p3 != 8u8) || (bs == 4u8 && p3 >= 2u8 && p3 <= 7u8) || (bs == 5u8 && p3 >= 4u8 && p3 <= 7u8) || (bs == 6u8 && (p3 == 6u8 || p3 == 7u8))
     } else { bs <= 5u8 }
     if banker_draws && cards.len() < (if player_draws { 6u64 } else { 5u64 }) {
-        return BaccaratTableau { score_a: ps, score_b: bs, complete: false, next_player: .Some(!player_draws) }
+        return BaccaratTableau { score_a: ps, score_b: bs, complete: false, next_player: .Some(false) }
     }
     let final_p = Vec.new<str>()
     let final_b = Vec.new<str>()

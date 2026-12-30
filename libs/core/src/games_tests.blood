@@ -58,3 +58,25 @@ test "baccarat tableau uses naturals and third-card banker rules" {
     assert t.score_a == 9u8 && t.score_b == 1u8
     assert t.side is .Some(.A)
 }
+
+test "Baccarat banker draws alone after player stands" {
+    let before = baccarat_tableau(["3h", "2c", "3d", "2s"])
+    assert !before.complete && before.next_player == .Some(false)
+    let after = baccarat_tableau(["3h", "2c", "3d", "2s", "3s"])
+    assert after.complete && after.side == .Some(.B)
+}
+
+test "Kickoff draw signal requires observed separation and a current session" {
+    let history = Vec.new<PlayEntry>()
+    for _ in 0..19u64 {
+        history.push(PlayEntry { s: "one", raw: .Some(.Dice([6u8, 4u8])) })
+        history.push(PlayEntry { s: "one", raw: .Some(.Dice([1u8, 1u8])) })
+    }
+    history.push(PlayEntry { s: "one", raw: .Some(.Dice([6u8, 4u8])) })
+    assert !kickoff_draw_signal(history, "one").play
+    history.push(PlayEntry { s: "one", raw: .Some(.Dice([1u8, 1u8])) })
+    history.push(PlayEntry { s: "one", raw: .Some(.Dice([6u8, 4u8])) })
+    let signal = kickoff_draw_signal(history, "one")
+    assert signal.play && signal.reason == "After R6 / B4"
+    assert !kickoff_draw_signal(history, "empty").play
+}

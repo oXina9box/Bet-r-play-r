@@ -18,6 +18,13 @@ fn field_text(payload: str, name: str) -> Option<str> fails { std.json.Bad } {
 }
 
 fn capture_area_event(mut model: App, payload: str) -> bool {
+    let cleared = try { std.json.Cursor.new(payload).field("cleared")?.as_bool()? } catch { std.json.Bad { .. } => false }
+    if cleared {
+        model.capture_area = .None
+        reset_recorder(mut model)
+        model.status = "Source size changed. Select the winner area again."
+        return true
+    }
     let values = try {
         CaptureArea {
             x: std.json.Cursor.new(payload).field("x")?.as_u64()?
@@ -33,16 +40,54 @@ fn capture_area_event(mut model: App, payload: str) -> bool {
         model.status = "Capture area is outside the source frame"
         return false
     }
+    if values.rotation >= 360u64 || values.rotation % 90u64 != 0u64 {
+        model.status = "Capture rotation must be a right angle"
+        return false
+    }
     model.capture_area = .Some(values)
-    model.status = "Capture area selected"
+    reset_recorder(mut model)
+    model.status = "Capture area selected. Waiting for the winner banner."
     true
 }
 
-fn handle_capture_stopped(mut model: App) -> bool {
+fn reset_candidate(mut model: App) {
+    model.recorder_candidate = ""
+    model.recorder_candidate_at = 0u64
+    model.recorder_candidate_frame = ""
+    model.recorder_candidate_confidence = 0.0
+}
+
+fn reset_recorder(mut model: App) {
     model.recorder_ocr_pending = false
     model.recorder_frame = ""
-    model.recorder_candidate = ""
+    model.recorder_captured_at = 0u64
+    model.recorder_clock = betr.core.RoundClock { seen_result: true }
+    reset_candidate(mut model)
+}
+
+fn handle_capture_stopped(mut model: App) -> bool {
+    reset_recorder(mut model)
+    model.recorder_active = false
+    model.capture_area = .None
     model.status = "Capture stopped"
+    true
+}
+
+fn handle_recorder_error(mut model: App, payload: str) -> bool {
+    let operation = try { field_text(payload, "op")? } catch { std.json.Bad { .. } => .None }
+    let .Some(op) = operation else { return false }
+    if op != "ocr.request" && !op.starts_with("capture.") { return false }
+    if op == "ocr.request" {
+        let frame = try { field_text(payload, "frameId")? } catch { std.json.Bad { .. } => .None }
+        let at: Option<u64> = try { .Some(std.json.Cursor.new(payload).field("capturedAt")?.as_u64()?) } catch { std.json.Bad { .. } => .None }
+        if !model.recorder_ocr_pending || !(frame is .Some(id) && id == model.recorder_frame && at is .Some(time) && time == model.recorder_captured_at) { return true }
+        model.recorder_ocr_pending = false
+        reset_candidate(mut model)
+    } else if op == "capture.start" {
+        handle_capture_stopped(mut model)
+    }
+    let message = try { field_text(payload, "message")? } catch { std.json.Bad { .. } => .None }
+    model.status = message ?? "Screen capture failed"
     true
 }
 
@@ -69,105 +114,192 @@ fn handle_capture_event(mut model: App, payload: str) -> bool {
         return false
     }
     let image = try { field_text(payload, "image")? } catch { std.json.Bad { .. } => .None }
+    let source = try { field_text(payload, "source")? } catch { std.json.Bad { .. } => .None }
     let frame = try { field_text(payload, "frameId")? } catch { std.json.Bad { .. } => .None }
     let captured_at: Option<u64> = try { .Some(std.json.Cursor.new(payload).field("capturedAt")?.as_u64()?) } catch { std.json.Bad { .. } => .None }
-    let .Some(image) = image else { model.status = "Malformed capture observation"; return false }
     let .Some(frame_id) = frame else { model.status = "Capture frame is not correlated; review required"; return false }
     let .Some(at) = captured_at else { model.status = "Capture time unavailable; review required"; return false }
-    if frame_id.is_empty() { model.status = "Malformed capture frame"; return false }
-    if !image.starts_with("data:image/png;base64,") || image.len() <= 22u64 {
-        model.status = "Malformed capture image"
-        return false
-    }
-    if model.recorder_ocr_pending {
-        model.status = "OCR already pending"
+    if frame_id.is_empty() || !betr.core.is_stamp(at.to_f64()) { model.status = "Malformed capture frame"; return false }
+    if model.recorder_ocr_pending { return false }
+    let image_arg = ""
+    if image is .Some(png) {
+        if !png.starts_with("data:image/png;base64,") || png.len() <= 22u64 {
+            model.status = "Malformed capture image"
+            return false
+        }
+        image_arg = ",\"image\":${json_quote(png)}"
+    } else if !(source is .Some(kind) && kind == "display" && model.recorder_active && model.capture_area.is_some()) {
+        model.status = "Select the winner banner area before recording"
         return false
     }
     model.recorder_ocr_pending = true
     model.recorder_frame = frame_id.clone()
     model.recorder_captured_at = at
-    model.bridge_out.push("{\"op\":\"ocr.request\",\"frameId\":${json_quote(frame_id)},\"capturedAt\":${at},\"image\":${json_quote(image)}}")
-    model.status = "Reading capture for review"
+    let physical = model.capture_area.is_some() && model.game == .SicBo
+    model.bridge_out.push("{\"op\":\"ocr.request\",\"frameId\":${json_quote(frame_id)},\"capturedAt\":${at},\"readDice\":${if physical { "true" } else { "false" }}${image_arg}}")
+    if model.status == "Ready" || image.is_some() { model.status = "Reading capture for review" }
     true
 }
 
-fn recognized_result(game: betr.core.GameId, text: str) -> bool {
+@derive(Copy)
+struct BannerRead {
+    result: Option<betr.core.VisionResult> = .None
+    conflict: bool = false
+}
+
+fn read_banner(game: betr.core.GameId, text: str) -> BannerRead {
     let found: Option<betr.core.VisionResult> = .None
     for line in text.lines() {
-        let parsed = betr.core.parse_result(game, line)
-        if parsed is .Some(value) {
-            if found is .Some(old) && (old.side != value.side || old.total != value.total || old.triple != value.triple) { return false }
+        if betr.core.parse_result(game, line) is .Some(value) {
+            if found is .Some(old) && (old.side != value.side || old.total != value.total || old.triple != value.triple) {
+                return BannerRead { conflict: true }
+            }
             found = .Some(value)
         }
     }
-    if found is .Some(_) { return true }
-    betr.core.parse_result(game, text) is .Some(_)
+    if found.is_none() { found = betr.core.parse_result(game, text) }
+    BannerRead { result: found }
+}
+
+fn banner_label(game: betr.core.GameId, result: betr.core.VisionResult) -> str {
+    if game == .SicBo {
+        let name = if result.triple { "TRIPLE" } else if result.side == .Some(.A) { "BIG" } else { "SMALL" }
+        if result.total is .Some(total) { return "${name} ${total}" }
+        return name
+    }
+    if game == .Kickoff { return match result.side { .Some(.A) => "RED WIN", .Some(.B) => "BLUE WIN", .None => "DRAW" } }
+    if game == .Baccarat { return match result.side { .Some(.A) => "PLAYER", .Some(.B) => "BANKER", .None => "TIE" } }
+    match result.side { .Some(.A) => "PLAYER A", .Some(.B) => "PLAYER B", .None => "TIE" }
+}
+
+fn round_recorded(model: App, id: str) -> bool {
+    for entry in model.entries {
+        if entry.screen is .Some(screen) && screen.round == id { return true }
+    }
+    false
+}
+
+fn accept_banner(mut model: App, result: betr.core.VisionResult, round: str, frame: str, at: u64, confidence: f64, dice: Vec<u8>) -> bool {
+    if round_recorded(model, round) {
+        reset_candidate(mut model)
+        model.status = "Round already recorded"
+        return false
+    }
+    let label = banner_label(model.game, result)
+    let score = if dice.len() == 3u64 { "${dice[0u64]}${dice[1u64]}${dice[2u64]}" } else { "" }
+    let identity = "${round}|${label}|${score}"
+    if model.recorder_candidate != identity || at < model.recorder_candidate_at || at - model.recorder_candidate_at > 8000u64 {
+        model.recorder_candidate = identity
+        model.recorder_candidate_at = at
+        model.recorder_candidate_frame = frame.clone()
+        model.recorder_candidate_confidence = confidence
+    } else if model.recorder_candidate_frame != frame && at - model.recorder_candidate_at >= 250u64 {
+        if !model.pending_dice.is_empty() || !model.pending_cards.is_empty() || model.pending_rank.is_some() {
+            model.status = "Winner ready. Finish or clear manual entry."
+            return false
+        }
+        let winner: betr.core.ResultSide = match result.side { .Some(.A) => .A, .Some(.B) => .B, .None => .Tie }
+        let raw: betr.core.Raw = if dice.len() == 3u64 { .Dice(dice.clone()) } else if model.game == .SicBo && result.total is .Some(total) { .SicBoWinner { w: winner, total: total } } else { .Winner(winner) }
+        let outcome = outcome_for(model.game, raw)
+        let merged_confidence = std.num.min(confidence, model.recorder_candidate_confidence)
+        let screen = betr.core.ScreenEntry { round: round.clone(), captured_at: at.to_f64(), confidence: merged_confidence, result: label.clone() }
+        record_screen(mut model, move raw, outcome, move screen)
+        model.recorder_clock = betr.core.recorded_round(std.mem.replace(mut model.recorder_clock, betr.core.RoundClock {}))
+        reset_candidate(mut model)
+        model.status = "Recorded ${label} · ${if dice.len() == 3u64 { "physical dice" } else { "winner banner" }}"
+        return true
+    }
+    model.status = "Result recognized; waiting for stable read"
+    true
+}
+
+fn process_banner(mut model: App, text: str, ocr_confidence: f64, frame: str, at: u64, dice: Vec<u8>) -> bool {
+    let banner = read_banner(model.game, text)
+    let confidence = ocr_confidence
+    if dice.len() == 3u64 {
+        let outcome = betr.core.sicbo_outcome(.Dice(dice.clone()))
+        let result = betr.core.VisionResult { side: if outcome.triple { .None } else { outcome.side }, total: outcome.total, triple: outcome.triple }
+        if banner.result is .Some(value) && ocr_confidence >= 80.0 && (value.side != result.side || value.triple != result.triple || (value.total.is_some() && value.total != result.total)) {
+            banner.conflict = true
+        }
+        banner.result = .Some(result)
+        confidence = 85.0
+    }
+    let credible = confidence >= 80.0 && confidence <= 100.0
+    let has_result: Option<bool> = if banner.result.is_some() || banner.conflict {
+        .Some(true)
+    } else if text.trim().is_empty() || credible {
+        .Some(false)
+    } else {
+        .None
+    }
+    let clock = betr.core.read_round_clock(std.mem.replace(mut model.recorder_clock, betr.core.RoundClock {}), has_result, at)
+    model.recorder_clock = clock.clock
+    if banner.conflict || !credible || banner.result.is_none() {
+        reset_candidate(mut model)
+        model.status = if banner.conflict || banner.result.is_some() {
+            if banner.conflict { "OCR result unclear; review required" } else { "OCR confidence unclear; review required" }
+        } else if model.capture_area.is_some() { "Waiting for the winner banner" } else { "OCR result unclear; review required" }
+        return false
+    }
+    let .Some(result) = banner.result else { return false }
+    let extracted = betr.core.parse_round(text)
+    let round: Option<str> = if extracted.is_some() { extracted } else if model.capture_area.is_some() { clock.round } else { .None }
+    let .Some(id) = round else {
+        reset_candidate(mut model)
+        model.status = if model.capture_area.is_some() { "Waiting for the previous banner to clear" } else { "Round ID unclear; review required" }
+        return false
+    }
+    if !betr.core.valid_round(id) { return false }
+    accept_banner(mut model, result, id, frame, at, confidence, dice)
 }
 
 fn handle_ocr_event(mut model: App, payload: str) -> bool {
-    if !model.recorder_ocr_pending { model.status = "Ignoring stale OCR result"; return false }
+    if !model.recorder_ocr_pending { return false }
     let frame = try { field_text(payload, "frameId")? } catch { std.json.Bad { .. } => .None }
     let captured_at: Option<u64> = try { .Some(std.json.Cursor.new(payload).field("capturedAt")?.as_u64()?) } catch { std.json.Bad { .. } => .None }
-    let .Some(frame_id) = frame else { model.status = "OCR frame is not correlated; review required"; return false }
-    let .Some(at) = captured_at else { model.status = "OCR time unavailable; review required"; return false }
-    if frame_id != model.recorder_frame || at != model.recorder_captured_at {
-        model.status = "Ignoring stale OCR frame"
-        return false
-    }
+    let .Some(frame_id) = frame else { return false }
+    let .Some(at) = captured_at else { return false }
+    if frame_id != model.recorder_frame || at != model.recorder_captured_at { return false }
     model.recorder_ocr_pending = false
     let data: Option<std.json.Cursor> = try { .Some(std.json.Cursor.new(payload).field("data")?) } catch { std.json.Bad { .. } => .None }
-    let .Some(data) = data else { model.status = "Malformed OCR result"; return false }
+    let .Some(data) = data else { reset_candidate(mut model); model.status = "Malformed OCR result"; return false }
     let text: Option<str> = try { .Some(data.field("text")?.as_str()?) } catch { std.json.Bad { .. } => .None }
     let confidence: Option<f64> = try { .Some(data.field("confidence")?.as_f64()?) } catch { std.json.Bad { .. } => .None }
-    let .Some(text) = text else { model.status = "Malformed OCR text"; return false }
-    let .Some(confidence) = confidence else { model.status = "OCR confidence unavailable; review required"; return false }
-    if !(confidence >= 80.0 && confidence <= 100.0) {
-        model.recorder_candidate = ""
-        model.status = "OCR confidence unclear; review required"
-        return false
-    }
-    if !recognized_result(model.game, text) {
-        model.recorder_candidate = ""
-        model.status = "OCR result unclear; review required"
-        return false
-    }
-    let round = betr.core.parse_round(text)
-    let .Some(round_id) = round else { model.recorder_candidate = ""; model.status = "Round ID unclear; review required"; return false }
-    let key = "${model.data.cur.site}:${game_key(model.game)}"
-    if model.data.books.lookup_str(key) is .Some(book) {
-        for entry in book.entries {
-            if entry.screen is .Some(screen) && screen.round == round_id {
-                model.status = "Round already recorded"
-                return false
-            }
+    let .Some(text) = text else { reset_candidate(mut model); model.status = "Malformed OCR text"; return false }
+    let .Some(confidence) = confidence else { reset_candidate(mut model); model.status = "OCR confidence unavailable; review required"; return false }
+    let dice = Vec.with_capacity<u8>(3u64)
+    if model.game == .SicBo && model.capture_area.is_some() {
+        let packed = try { data.field("dice")?.as_u64()? } catch { std.json.Bad { .. } => 0u64 }
+        let face = [packed / 100u64, (packed / 10u64) % 10u64, packed % 10u64]
+        if face[0u64] >= 1u64 && face[0u64] <= 6u64 && face[1u64] >= 1u64 && face[1u64] <= 6u64 && face[2u64] >= 1u64 && face[2u64] <= 6u64 {
+            for value in face { dice.push(value.to_u8()) }
         }
     }
-    let identity = "${round_id}|${text}|${confidence}"
-    if model.recorder_candidate == identity && model.recorder_candidate_frame != frame_id && at >= model.recorder_candidate_at && at - model.recorder_candidate_at >= 1500u64 {
-        model.status = "Stable result and round recognized; no calibrated raw hand/roll, review required"
-    } else {
-        if model.recorder_candidate != identity || at < model.recorder_candidate_at {
-            model.recorder_candidate = identity
-            model.recorder_candidate_at = at
-        }
-        model.recorder_candidate_frame = frame_id
-        model.status = "Result and round recognized; waiting for stable read"
-    }
-    true
+    process_banner(mut model, text, confidence, frame_id, at, dice)
+}
+
+@export("read_screen_dice")
+pub fn read_screen_dice(_: u64, width: u32, height: u32, pixels: [u8]) -> u32 {
+    let .Some(dice) = betr.core.read_sicbo_dice(width.to_u64(), height.to_u64(), pixels) else { return 0u32 }
+    dice[0u64].to_u32() * 100u32 + dice[1u64].to_u32() * 10u32 + dice[2u64].to_u32()
 }
 
 fn apply_backup(mut app: App, json: str, etag: Option<str>) -> bool {
     if json == "null" {
         app.data = betr.core.create_default()
     } else {
-        let decoded: Option<betr.core.Data> = try { .Some(betr.core.decode(json)?) } catch { std.json.Bad { .. } => .None }
-        let .Some(data) = decoded else { app.status = "Backup JSON rejected"; return false }
+        let decoded: Option<betr.core.Data> = try {
+            .Some(betr.core.validate(betr.core.decode(json)?)?)
+        } catch { std.json.Bad { .. } => .None, betr.core.DataError { .. } => .None }
+        let .Some(data) = decoded else { app.status = "Invalid Bet-R Play-R backup"; return false }
         app.data = data
     }
     app.store_etag = etag.clone()
     load_active(mut app)
     app.loaded = true
     app.saving = false
+    app.save_dirty = false
     app.save_error = .None
     app.status = if json == "null" { "New backup ready" } else { "Backup loaded" }
     true
@@ -196,7 +328,15 @@ pub fn bridge_op(handle: u64, op: u32, ptr: [u8]) -> bool {
     if op == 1u32 || op == 8u32 {
         let json = try { field_text(payload, "json")? } catch { std.json.Bad { .. } => .None }
         let .Some(json_text) = json else { s.model.status = "Malformed backup event"; return false }
-        let etag = try { field_text(payload, "etag")? } catch { std.json.Bad { .. } => .None }
+        if op == 8u32 && (!s.model.loaded || s.model.saving || json_text == "null") {
+            s.model.status = "Import requires a valid backup and idle storage"
+            return false
+        }
+        let etag = if op == 8u32 {
+            s.model.store_etag.clone()
+        } else {
+            try { field_text(payload, "etag")? } catch { std.json.Bad { .. } => .None }
+        }
         let ok = apply_backup(mut s.model, json_text, etag)
         if ok && op == 8u32 { queue_save(mut s.model) }
         return ok
@@ -206,11 +346,20 @@ pub fn bridge_op(handle: u64, op: u32, ptr: [u8]) -> bool {
         s.model.saving = false
         s.model.save_error = .None
         s.model.status = "Backup saved"
+        send_pending_save(mut s.model)
     } else if op == 10u32 {
+        if handle_recorder_error(mut s.model, payload) { return true }
+        let op_name = try { field_text(payload, "op")? } catch { std.json.Bad { .. } => .None }
+        let operation = op_name ?? ""
         let message = try { field_text(payload, "message")? } catch { std.json.Bad { .. } => .None }
         s.model.status = message.clone() ?? "Bridge request failed"
-        s.model.save_error = message
-        s.model.saving = false
+        if operation == "store.save" || operation == "store.load" {
+            s.model.save_error = message
+            if operation == "store.save" {
+                s.model.save_dirty = true
+                s.model.saving = false
+            }
+        }
     } else if op == 3u32 {
         return handle_capture_event(mut s.model, payload)
     } else if op == 4u32 {
@@ -239,7 +388,9 @@ pub fn bridge_drain(handle: u64, mut out: [u8]) -> u32 {
     defer { std.hot.box_put<State>(handle, move s) }
     let total = 0u64
     for i in 0..s.model.bridge_out.len() { total += s.model.bridge_out[i].len() + 1u64 }
-    if total == 0u64 || total > out.len() { return 0u32 }
+    if total == 0u64 { return 0u32 }
+    // The host can retry with exactly this many bytes without losing commands.
+    if total > out.len() { return total.to_u32() }
     let at = 0u64
     for i in 0..s.model.bridge_out.len() {
         let command = s.model.bridge_out[i]

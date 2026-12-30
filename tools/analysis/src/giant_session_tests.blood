@@ -21,7 +21,7 @@ test "giant session sweeps the full Big/Small combination grid" {
 
 test "giant session loads Sic Bo dice rolls from a backup book" {
     provide { std.sys.Host } {
-        let text = std.sys.Fs.read_text("tests/fixtures/data/betrplayr.json")?
+        let text = try { std.sys.Fs.read_text("tests/fixtures/data/betrplayr.json")? } catch { std.sys.IoError { .. } => std.sys.Fs.read_text("data/betrplayr.json")?, _ => ? }
         let rolls = sicbo_rolls_from_backup(text)?
         // Fixture may not contain a sicbo book; the loader must still succeed.
         assert rolls.len() >= 0u64

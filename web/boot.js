@@ -11,8 +11,8 @@ start({
   onReady({ ui, redraw: requestRedraw, teardown: close }) {
     redraw = requestRedraw;
     teardown = close;
+    ui.callExport('set_clock_origin', performance.timeOrigin);
     bridge = installBridge({ ui, onEvent: requestRedraw });
-    void bridge.dispatch({ op: 'store.load' });
     if (testMode) {
       window.__betr = {
         ui,
@@ -21,6 +21,7 @@ start({
         teardown: () => { bridge?.dispose(); teardown?.(); }
       };
     }
+    void bridge.drain();
   }
 }).catch(cause => {
   const error = document.getElementById('error');

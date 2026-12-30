@@ -198,7 +198,7 @@ export async function openWindow(bytes, width, height, reduced) {
       return guard(() => {
         const fn = e[name]
         if (typeof fn !== 'function') throw TypeError(`Missing Wasm export ${name}`)
-        return name === 'bridge_op' || name === 'bridge_drain' || name === 'state_json'
+        return name === 'bridge_op' || name === 'bridge_drain' || name === 'state_json' || name === 'set_clock_origin' || name === 'read_screen_dice'
           ? fn(handle, ...args)
           : fn(...args)
       })

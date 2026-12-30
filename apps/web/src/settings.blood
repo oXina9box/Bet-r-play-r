@@ -1,0 +1,104 @@
+namespace betr.web
+
+fn refresh_amount_fields(mut s: App) {
+    s.unit_field.set(std.text.show(s.cfg.unit))
+    s.payout_field.set(std.text.show(s.cfg.payout))
+    s.target_field.set(std.text.show(s.cfg.target_profit ?? 0.0))
+}
+
+fn edit_amount(mut s: App, field: SettingAmount, change: ui.FieldChange) {
+    match field {
+        .Unit => { let _ = s.unit_field.apply_change(change) }
+        .Payout => { let _ = s.payout_field.apply_change(change) }
+        .Target => { let _ = s.target_field.apply_change(change) }
+    }
+}
+
+fn apply_amounts(mut s: App) -> bool {
+    let next = s.cfg
+    let unit = std.num.parse_f64(s.unit_field.value.trim()) catch { std.Malformed { .. } => -1.0 }
+    let payout = std.num.parse_f64(s.payout_field.value.trim()) catch { std.Malformed { .. } => -1.0 }
+    let target_text = s.target_field.value.trim()
+    let target = if target_text.is_empty() { 0.0 } else {
+        std.num.parse_f64(target_text) catch { std.Malformed { .. } => -1.0 }
+    }
+    next.unit = unit
+    next.payout = payout
+    next.target_profit = .Some(target)
+    let clean: Option<betr.core.Config> = try { .Some(betr.core.normalize_config(next)?) } catch { betr.core.DataError { .. } => .None }
+    let .Some(cfg) = clean else {
+        s.status = "Enter a positive unit and payout, and a nonnegative profit target"
+        return false
+    }
+    s.cfg = cfg
+    persist_settings(mut s)
+    true
+}
+
+fn cycle_wait(mut s: App, wait: SettingWait) {
+    match wait {
+        .Bust => { s.cfg.wait_bust = (s.cfg.wait_bust + 1u8) % 4u8 }
+        .Win => { s.cfg.wait_win = (s.cfg.wait_win + 1u8) % 5u8 }
+        .Factor => { s.cfg.wait_bet = (s.cfg.wait_bet + 1u8) % 4u8 }
+    }
+    persist_settings(mut s)
+}
+
+fn is_fibonacci(progression: betr.core.Progression) -> bool {
+    progression == .Fib || progression == .FibLadder || progression == .FibClimber
+}
+
+fn cycle_fib_bank(mut s: App) {
+    if !is_fibonacci(s.cfg.prog) { return }
+    s.cfg.fib_bank = .Some(match s.cfg.fib_bank ?? 0u8 {
+        0u8 => 10u8
+        10u8 => 15u8
+        15u8 => 20u8
+        20u8 => 25u8
+        _ => 0u8
+    })
+    persist_settings(mut s)
+}
+
+fn max_play(mut s: App) {
+    s.cfg.n = if s.game == .TeenPatti || s.game == .Baccarat { 7u8 } else { 5u8 }
+    s.cfg.prog = if s.game == .Kickoff { .FibLadder } else { .Double }
+    s.cfg.recovery = if s.game == .SicBo { 1u8 } else { 0u8 }
+    s.cfg.wait_bust = 0u8
+    persist_settings(mut s)
+    s.status = "Max Play preset applied"
+}
+
+fn unit_change(move change: ui.FieldChange) -> Msg { .EditAmount { field: .Unit, change: move change } }
+fn payout_change(move change: ui.FieldChange) -> Msg { .EditAmount { field: .Payout, change: move change } }
+fn target_change(move change: ui.FieldChange) -> Msg { .EditAmount { field: .Target, change: move change } }
+
+fn amount_controls(s: App, mut v: ui.View<Msg>) {
+    let field = ui.FieldSpec { w: .Fill, h: .Fixed(32.0), font: .Some(font_mono(14.0)) }
+    let dim = dim_style(mut v)
+    v.row("setting-amounts", ui.Box { gap: 6.0 }, |mut v| {
+        v.col("setting-unit-block", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+            v.text("setting-unit-label", "Base unit", dim)
+            v.text_field("setting-unit", "Base unit", s.unit_field, field, unit_change)
+        })
+        v.col("setting-payout-block", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+            v.text("setting-payout-label", "Payout", dim)
+            v.text_field("setting-payout", "Payout", s.payout_field, field, payout_change)
+        })
+        v.col("setting-target-block", ui.Box { w: .Fill, gap: 3.0 }, |mut v| {
+            v.text("setting-target-label", "Profit target", dim)
+            v.text_field("setting-target", "Profit target", s.target_field, field, target_change)
+        })
+    })
+    v.button_box("apply-amounts", "APPLY AMOUNTS", .Fill, .Fixed(30.0), control_style(mut v), .ApplyAmounts)
+}
+
+fn data_controls(s: App, mut v: ui.View<Msg>) {
+    v.row("settings-data-actions", ui.Box { gap: 4.0 }, |mut v| {
+        v.button_box("toggle-audio", if s.data.audio_feedback { "AUDIO ON" } else { "AUDIO OFF" }, .Fill, .Fixed(30.0), control_style(mut v), .ToggleAudio)
+        v.button_box("toggle-voice-entry", if s.data.voice_entry { "VOICE ENTRY ON" } else { "VOICE ENTRY OFF" }, .Fill, .Fixed(30.0), control_style(mut v), .ToggleVoiceEntry)
+        v.button_box("export-data", "EXPORT", .Fill, .Fixed(30.0), control_style(mut v), .Export)
+        v.button_box("import-data", "IMPORT", .Fill, .Fixed(30.0), control_style(mut v), .Import)
+    })
+    v.button_box("reset-data", if s.confirm_reset { "CONFIRM RESET" } else { "RESET" }, .Fill, .Fixed(30.0), control_style(mut v), .ResetData)
+}

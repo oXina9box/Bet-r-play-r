@@ -39,7 +39,8 @@ fn number(text: str) -> Option<u64> {
 }
 
 pub fn parse_result(game: GameId, text: str) -> Option<VisionResult> {
-    let value = upper_ascii(text)
+    let normalized = upper_ascii(text)
+    let value = if normalized.ends_with(" WINS") { normalized[0u64..normalized.len() - 5u64].clone() } else if normalized.ends_with(" WIN") { normalized[0u64..normalized.len() - 4u64].clone() } else { normalized }
     if game == .TeenPatti {
         if value == "TIE" { return .Some(VisionResult { triple: false }) }
         if value == "PLAYER A" || value == "PLAYERA" { return .Some(VisionResult { side: .Some(.A) }) }
@@ -54,13 +55,21 @@ pub fn parse_result(game: GameId, text: str) -> Option<VisionResult> {
     }
     if game == .Kickoff {
         if value == "DRAW" || value == "TIE" { return .Some(VisionResult {}) }
-        if value == "RED" || value == "RED WIN" || value == "RED WINS" { return .Some(VisionResult { side: .Some(.A) }) }
-        if value == "BLUE" || value == "BLUE WIN" || value == "BLUE WINS" { return .Some(VisionResult { side: .Some(.B) }) }
+        if value == "RED" { return .Some(VisionResult { side: .Some(.A) }) }
+        if value == "BLUE" { return .Some(VisionResult { side: .Some(.B) }) }
         return .None
     }
+    let scan = 0u64
+    while scan < value.len() && value.byte(scan) >= 65u8 && value.byte(scan) <= 90u8 { scan += 1u64 }
     let split = value.split(" ")
+    if split.len() == 1u64 && scan > 0u64 && scan < value.len() && number(value[scan..]) is .Some(_) {
+        return parse_result(game, "${value[0u64..scan]} ${value[scan..]}")
+    }
     if split.is_empty() || split.len() > 3u64 { return .None }
     let kind = split[0]
+    if split.len() == 2u64 && number(kind) is .Some(_) && (split[1] == "BIG" || split[1] == "SMALL" || split[1] == "TRIPLE") {
+        return parse_result(game, "${split[1]} ${kind}")
+    }
     let any_triple = kind == "ANYTRIPLE" || (split.len() >= 2u64 && kind == "ANY" && split[1] == "TRIPLE")
     let any_bare = any_triple && (kind == "ANYTRIPLE" || split.len() == 2u64)
     let triple = kind == "TRIPLE" || any_triple

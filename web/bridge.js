@@ -25,13 +25,15 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
   let ocrInFlight = false;
   let areaChooser = null;
   let areaDrag = null;
+  let requireArea = false;
 
   function send(id, payload) {
     const bytes = new TextEncoder().encode(JSON.stringify(payload));
     const ptr = ui.allocBytes(bytes);
     try {
-      ui.callExport('bridge_op', id, ptr, bytes.length);
+      const accepted = ui.callExport('bridge_op', id, ptr, bytes.length);
       onEvent?.();
+      return accepted;
     } finally {
       ui.freeBytes(ptr, bytes.length);
     }
@@ -99,13 +101,16 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
     const crop = area || { x: 0, y: 0, width: source.width, height: source.height };
     const width = Math.max(1, Math.floor(crop.width));
     const height = Math.max(1, Math.floor(crop.height));
+    const scale = requireArea ? Math.min(2, 1600 / Math.max(width, height)) : 1;
+    const drawWidth = Math.max(1, Math.round(width * scale));
+    const drawHeight = Math.max(1, Math.round(height * scale));
     const canvas = env.document.createElement('canvas');
-    canvas.width = rotation % 180 ? height : width;
-    canvas.height = rotation % 180 ? width : height;
+    canvas.width = rotation % 180 ? drawHeight : drawWidth;
+    canvas.height = rotation % 180 ? drawWidth : drawHeight;
     const ctx = canvas.getContext('2d');
     ctx.translate(canvas.width / 2, canvas.height / 2);
     ctx.rotate(rotation * Math.PI / 180);
-    ctx.drawImage(video, crop.x, crop.y, width, height, -width / 2, -height / 2, width, height);
+    ctx.drawImage(video, crop.x, crop.y, width, height, -drawWidth / 2, -drawHeight / 2, drawWidth, drawHeight);
     return canvas;
   }
 
@@ -189,6 +194,7 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
       return;
     }
     area = selected;
+    pendingFrame = null;
     const chooser = areaChooser;
     areaChooser = null;
     areaDrag = null;
@@ -290,24 +296,46 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
       return error('capture.rotate', 'Rotation must be a multiple of 90 degrees');
     }
     rotation = ((rotation + degrees) % 360 + 360) % 360;
+    if (area) {
+      area = { ...area, rotation };
+      pendingFrame = null;
+      emit('capture_area', area);
+    }
     if (areaChooser) drawAreaPreview();
   }
 
   function emitCaptureFrame(epoch = captureEpoch) {
-    if (closed || epoch !== captureEpoch || !video || pendingFrame || ocrInFlight) return;
+    if (closed || epoch !== captureEpoch || pendingFrame || ocrInFlight || areaChooser) return;
+    const source = sourceDimensions();
+    if (!source) return;
     try {
-      const source = sourceDimensions();
-      if (area && (area.sourceWidth !== source.width || area.sourceHeight !== source.height)) area = null;
+      if (area && (area.sourceWidth !== source.width || area.sourceHeight !== source.height)) {
+        area = null;
+        emit('capture_area', { cleared: true });
+      }
+      if (requireArea && !area) return;
+      const canvas = frameCanvas();
+      const capturedAt = Date.now();
       const frame = {
-        frameId: `capture-${Date.now()}-${++frameSequence}`,
-        capturedAt: Date.now(),
-        image: frameCanvas().toDataURL('image/png'),
+        frameId: `capture-${capturedAt}-${++frameSequence}`,
+        capturedAt,
         source: 'display',
-        area: area ? { ...area, rotation } : null
+        area,
+        ...(requireArea ? {} : { image: canvas.toDataURL('image/png') })
       };
-      pendingFrame = { ...frame, epoch };
-      emit('capture_observation', frame);
-    } catch (cause) { error('capture.start', cause?.message || 'Capture frame unavailable'); }
+      pendingFrame = {
+        ...frame,
+        image: frame.image || canvas.toDataURL('image/png'),
+        psm: canvas.width > canvas.height * 3 ? '7' : '11',
+        canvas,
+        epoch
+      };
+      const accepted = emit('capture_observation', frame);
+      if (accepted === false || accepted === 0) pendingFrame = null;
+    } catch (cause) {
+      stopCapture();
+      error('capture.start', cause?.message || 'Capture frame unavailable');
+    }
   }
 
   async function startCapture(command) {
@@ -315,10 +343,15 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
     captureEpoch += 1;
     const epoch = captureEpoch;
     if (frameTimer !== null) env.clearInterval(frameTimer);
+    frameTimer = null;
     stream?.getTracks?.().forEach(track => track.stop());
     stream = null;
     video = null;
     pendingFrame = null;
+    cancelAreaChooser(false);
+    area = null;
+    rotation = 0;
+    requireArea = command.requireArea === true;
     try {
       const nextStream = await env.navigator.mediaDevices.getDisplayMedia(command.constraints || { video: true, audio: false });
       if (epoch !== captureEpoch || closed) {
@@ -326,13 +359,24 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
         return;
       }
       stream = nextStream;
+      for (const track of stream.getTracks()) {
+        track.addEventListener?.('ended', () => {
+          if (epoch === captureEpoch && !closed) stopCapture();
+        }, { once: true });
+      }
       video = env.document.createElement('video');
       video.srcObject = stream;
       await video.play();
       if (epoch !== captureEpoch || closed) return;
-      emitCaptureFrame(epoch);
+      if (requireArea) openAreaChooser();
+      else emitCaptureFrame(epoch);
       frameTimer = env.setInterval(() => emitCaptureFrame(epoch), 250);
-    } catch (cause) { error('capture.start', cause?.message || 'Display capture failed'); }
+    } catch (cause) {
+      if (epoch === captureEpoch && !closed) {
+        stopCapture();
+        error('capture.start', cause?.message || 'Display capture failed');
+      }
+    }
   }
 
   function stopCapture() {
@@ -341,10 +385,21 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
     frameTimer = null;
     pendingFrame = null;
     stream?.getTracks?.().forEach(track => track.stop());
-      stream = null;
-      video = null;
-      cancelAreaChooser();
-      emit('capture_stopped', {});
+    stream = null;
+    video = null;
+    area = null;
+    cancelAreaChooser(false);
+    emit('capture_stopped', {});
+  }
+
+  async function withinOcrTimeout(operation, message) {
+    let timer;
+    try {
+      return await Promise.race([
+        operation,
+        new Promise((_, reject) => { timer = env.setTimeout(() => reject(new Error(message)), 15000); })
+      ]);
+    } finally { env.clearTimeout(timer); }
   }
 
   async function getOcrWorker() {
@@ -358,40 +413,61 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
     // Tesseract can leave its initialization promise pending on language-load errors.
     let rejectInitialization;
     const initializationError = new Promise((_, reject) => { rejectInitialization = reject; });
-    worker = await Promise.race([
-      api.createWorker('eng', 1, {
-        workerPath: '/vendor/tesseract/worker.min.js',
-        corePath: '/vendor/tesseract',
-        langPath: '/vendor/tesseract/lang-data',
-        workerBlobURL: false,
-        errorHandler: cause => rejectInitialization(new Error(`Local OCR initialization failed: ${cause}`))
-      }),
-      initializationError
-    ]);
-    return worker;
+    let expired = false;
+    const initialization = api.createWorker('eng', 1, {
+      workerPath: '/vendor/tesseract/worker.min.js',
+      corePath: '/vendor/tesseract',
+      langPath: '/vendor/tesseract/lang-data',
+      cacheMethod: 'none',
+      workerBlobURL: false,
+      errorHandler: cause => rejectInitialization(new Error(`Local OCR initialization failed: ${cause}`))
+    }).then(candidate => {
+      if (expired || closed) void Promise.resolve(candidate.terminate()).catch(() => {});
+      return candidate;
+    });
+    try {
+      worker = await withinOcrTimeout(Promise.race([initialization, initializationError]), 'Local OCR initialization timed out');
+      return worker;
+    } catch (cause) {
+      expired = true;
+      throw cause;
+    }
   }
 
   async function ocr(command) {
     const frame = pendingFrame;
     const frameId = command.frameId;
     const capturedAt = command.capturedAt;
-    if (typeof frameId !== 'string' || !Number.isFinite(capturedAt) || typeof command.image !== 'string') {
+    if (typeof frameId !== 'string' || !Number.isFinite(capturedAt)) {
       return error('ocr.request', 'OCR request is missing frame correlation');
     }
     if (frameId.startsWith('capture-') && !frame) return;
-    if (ocrInFlight || (stream && (!frame || frame.frameId !== frameId || frame.capturedAt !== capturedAt || frame.image !== command.image))) {
+    if (ocrInFlight || (stream && (!frame || frame.frameId !== frameId || frame.capturedAt !== capturedAt
+      || (command.image !== undefined && frame.image !== command.image)))) {
       return error('ocr.request', 'OCR request does not match the outstanding capture frame');
     }
     if (frame && frame.epoch !== captureEpoch) return;
+    const image = frame?.image ?? command.image;
+    if (typeof image !== 'string') return error('ocr.request', 'OCR request has no image');
     const epoch = captureEpoch;
     ocrInFlight = true;
     try {
       const api = await getOcrWorker();
-      const result = await api.recognize(command.image);
+      const result = await withinOcrTimeout((async () => {
+        if (frame?.psm && api.setParameters) {
+          await api.setParameters({ tessedit_pageseg_mode: frame.psm });
+        }
+        return api.recognize(image);
+      })(), 'Local OCR read timed out');
       if (closed || epoch !== captureEpoch || (frame && pendingFrame !== frame)) return;
       pendingFrame = null;
-      emit('ocr_text', { frameId, capturedAt, data: result.data });
+      const { text, confidence } = result.data;
+      const dice = command.readDice && frame ? readScreenDice(frame.canvas) : 0;
+      emit('ocr_text', { frameId, capturedAt, data: { text, confidence, ...(dice ? { dice } : {}) } });
     } catch (cause) {
+      const failed = worker;
+      worker = null;
+      if (failed) void Promise.resolve(failed.terminate()).catch(() => {});
       if (!closed && epoch === captureEpoch && (!frame || pendingFrame === frame)) {
         pendingFrame = null;
         emit('bridge_error', {
@@ -400,6 +476,16 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
         });
       }
     } finally { ocrInFlight = false; }
+  }
+
+  function readScreenDice(canvas) {
+    const { width, height } = canvas;
+    const rgba = canvas.getContext('2d').getImageData(0, 0, width, height).data;
+    const bytes = new Uint8Array(rgba.buffer, rgba.byteOffset, rgba.byteLength);
+    const ptr = ui.allocBytes(bytes);
+    try {
+      return ui.callExport('read_screen_dice', width, height, ptr, bytes.length);
+    } finally { ui.freeBytes(ptr, bytes.length); }
   }
 
   function startSpeech() {
@@ -436,6 +522,7 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
     input.onchange = async () => {
       const file = input.files?.[0];
       if (!file) return;
+      if (file.size > 16 * 1024 * 1024) return error('file.import', 'Backup exceeds 16 MiB');
       try { const json = await file.text(); parseFrame(json); emit('file_imported', { json }); }
       catch (cause) { error('file.import', cause?.message || 'Invalid JSON file'); }
     };
@@ -489,17 +576,25 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
     } catch (cause) { error(command.op, cause?.message || 'Bridge operation failed'); }
   }
 
-  async function drain() {
-    const cap = 65536;
-    const ptr = ui.allocBytes(new Uint8Array(cap));
+  function readCommands(capacity) {
+    const ptr = ui.allocBytes(new Uint8Array(capacity));
     try {
-      const written = ui.callExport('bridge_drain', ptr, cap);
-      if (!Number.isInteger(written) || written < 0 || written > cap) {
-        error('bridge_drain', 'Invalid bridge_drain byte count');
-        return;
+      const written = ui.callExport('bridge_drain', ptr, capacity);
+      if (!Number.isInteger(written) || written < 0 || written > 64 * 1024 * 1024) {
+        throw new Error('Invalid bridge_drain byte count');
       }
-      if (written === 0) return;
-      const text = new TextDecoder().decode(new Uint8Array(ui.memory.buffer, ptr, written));
+      if (written > capacity) return written;
+      return new TextDecoder().decode(new Uint8Array(ui.memory.buffer, ptr, written));
+    } finally {
+      ui.freeBytes(ptr, capacity);
+    }
+  }
+
+  async function drain() {
+    try {
+      let text = readCommands(65536);
+      if (typeof text === 'number') text = readCommands(text);
+      if (typeof text !== 'string') throw new Error('Bridge command size changed during drain');
       for (const line of text.split('\n')) {
         if (!line.trim()) continue;
         try { await dispatch(JSON.parse(line)); }
@@ -507,7 +602,7 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
       }
     } catch (cause) {
       error('bridge_drain', cause?.message || 'Bridge command drain failed');
-    } finally { ui.freeBytes(ptr, cap); }
+    }
   }
 
   const bridge = {
@@ -519,6 +614,7 @@ export function installBridge({ ui, onReady, onEvent } = {}) {
       if (frameTimer !== null) env.clearInterval(frameTimer);
       frameTimer = null;
       pendingFrame = null;
+      cancelAreaChooser(false);
       stream?.getTracks?.().forEach(track => track.stop());
       recognition?.stop?.();
       worker?.terminate?.();

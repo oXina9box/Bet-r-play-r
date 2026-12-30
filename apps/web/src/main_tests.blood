@@ -48,7 +48,7 @@ test "capture OCR is correlated and never records incomplete results" {
     assert !app.recorder_ocr_pending && app.entries.is_empty()
 }
 
-test "OCR requires recognized result and round but leaves raw hand for review" {
+test "OCR records explicit result and round once" {
     let app = App { data: betr.core.create_default() }
     app.game = .Kickoff
     app.recorder_ocr_pending = true
@@ -64,8 +64,14 @@ test "OCR requires recognized result and round but leaves raw hand for review" {
     app.recorder_frame = "f2"
     app.recorder_captured_at = 2500u64
     assert handle_ocr_event(mut app, "{\"frameId\":\"f2\",\"capturedAt\":2500,\"data\":{\"text\":\"04:59:58 · 1881576929\\nRED WIN\",\"confidence\":99}}")
-    assert app.entries.is_empty()
-    assert app.status.contains("no calibrated raw hand/roll, review required")
+    assert app.entries.len() == 1u64
+    assert app.entries[0u64].raw is .Some(.Winner(.A))
+    app.recorder_ocr_pending = true
+    app.recorder_frame = "f3"
+    app.recorder_captured_at = 4000u64
+    assert !handle_ocr_event(mut app, "{\"frameId\":\"f3\",\"capturedAt\":4000,\"data\":{\"text\":\"04:59:58 · 1881576929\\nRED WIN\",\"confidence\":99}}")
+    assert app.entries.len() == 1u64
+    assert app.status == "Round already recorded"
 }
 
 test "bridge speech events parse transcripts and update lifecycle state" {
@@ -79,4 +85,44 @@ test "bridge speech events parse transcripts and update lifecycle state" {
     assert handle_speech_event(mut app, 6u32, "{\"state\":\"error\",\"error\":\"not-allowed\"}")
     assert !app.voice_listening && app.status == "not-allowed"
     assert !handle_speech_event(mut app, 6u32, "{\"state\":\"mystery\"}")
+}
+
+
+fn ocr_banner(mut app: App, name: str, at: u64, text: str, confidence: u64) -> bool {
+    app.recorder_ocr_pending = true
+    app.recorder_frame = name.clone()
+    app.recorder_captured_at = at
+    handle_ocr_event(mut app, "{\"frameId\":${json_quote(name)},\"capturedAt\":${at},\"data\":{\"text\":${json_quote(text)},\"confidence\":${confidence}}}")
+}
+
+test "calibrated winner reads recognize all four games without timing text" {
+    let games: Vec<betr.core.GameId> = [.SicBo, .Kickoff, .TeenPatti, .Baccarat]
+    let labels = ["BIG 16", "RED WIN", "PLAYER A", "PLAYER"]
+    for i in 0u64..games.len() {
+        let app = App { data: betr.core.create_default(), game: games[i], loaded: true, capture_area: .Some(CaptureArea { x: 0u64, y: 0u64, width: 20u64, height: 30u64, source_width: 640u64, source_height: 480u64, rotation: 0u64 }) }
+        let base = 1735350000000u64
+        assert !ocr_banner(mut app, "old-banner", base, labels[i], 97u64)
+        assert !ocr_banner(mut app, "clear-1", base + 1000u64, "", 0u64)
+        assert !ocr_banner(mut app, "clear-2", base + 2500u64, "", 0u64)
+        assert ocr_banner(mut app, "result-1", base + 2800u64, labels[i], 90u64)
+        assert ocr_banner(mut app, "result-2", base + 3150u64, labels[i], 94u64)
+        assert app.entries.len() == 1u64
+        assert app.entries[0u64].side is .Some(.A)
+        assert !ocr_banner(mut app, "same-result", base + 4000u64, labels[i], 94u64)
+        assert app.entries.len() == 1u64
+        assert !ocr_banner(mut app, "clear-3", base + 4250u64, "", 0u64)
+        assert !ocr_banner(mut app, "clear-4", base + 5750u64, "", 0u64)
+        assert ocr_banner(mut app, "next-result-1", base + 6000u64, labels[i], 95u64)
+        assert ocr_banner(mut app, "next-result-2", base + 6350u64, labels[i], 93u64)
+        assert app.entries.len() == 2u64
+    }
+}
+
+test "only correlated OCR errors release the pending capture" {
+    let app = App { data: betr.core.create_default(), recorder_ocr_pending: true, recorder_frame: "f1", recorder_captured_at: 1000u64 }
+    assert handle_recorder_error(mut app, "{\"op\":\"ocr.request\",\"frameId\":\"old\",\"capturedAt\":1000,\"message\":\"worker failed\"}")
+    assert app.recorder_ocr_pending
+    assert handle_recorder_error(mut app, "{\"op\":\"ocr.request\",\"frameId\":\"f1\",\"capturedAt\":1000,\"message\":\"worker failed\"}")
+    assert !app.recorder_ocr_pending
+    assert app.status == "worker failed"
 }

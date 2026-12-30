@@ -9,6 +9,15 @@ fn game_name(game: betr.core.GameId) -> str {
     }
 }
 
+fn game_sides(game: betr.core.GameId) -> (str, str) {
+    match game {
+        .SicBo => ("BIG", "SMALL")
+        .Kickoff => ("RED", "BLUE")
+        .TeenPatti => ("PLAYER A", "PLAYER B")
+        .Baccarat => ("PLAYER", "BANKER")
+    }
+}
+
 fn phase_name(phase: betr.core.NextPhase) -> str {
     match phase {
         .Collect => "COLLECT"
@@ -49,28 +58,48 @@ fn game_key(game: betr.core.GameId) -> str {
 
 fn outcome_for(game: betr.core.GameId, raw: betr.core.Raw) -> betr.core.Outcome {
     match game {
-        .SicBo => match raw {
-            .Winner(w) => betr.core.Outcome { side: if w == .Tie { .None } else { .Some(if w == .A { .A } else { .B }) }, tie: w == .Tie }
-            _ => betr.core.sicbo_outcome(raw)
-        }
+        .SicBo => betr.core.sicbo_outcome(raw)
         .Kickoff => betr.core.kickoff_outcome(raw)
         .TeenPatti => betr.core.teenpatti_outcome(raw)
         .Baccarat => betr.core.baccarat_outcome(raw)
     }
 }
 
+fn session_exists(s: App, id: str) -> bool {
+    for session in s.sessions {
+        if session.id == id { return true }
+    }
+    false
+}
+
+fn next_session_id(s: App) -> str {
+    let number = s.session_no
+    while session_exists(s, "session-${number}") { number += 1u64 }
+    "session-${number}"
+}
+
 fn load_active(mut s: App) {
+    s.sessions.clear()
+    s.session_no = 1u64
+    s.active_session = "session-1"
     let key = "${s.data.cur.site}:${game_key(s.data.cur.game)}"
     let .Some(book) = s.data.books.lookup_str(key) else {
         s.game = s.data.cur.game
         s.entries.clear()
         s.cfg = betr.core.default_config(s.data.cur.game)
+        refresh_amount_fields(mut s)
         recalc(mut s)
         return
     }
     s.game = s.data.cur.game
-    s.session_no = if book.sessions.len() == 0u64 { 1u64 } else { book.sessions.len() }
+    s.sessions = book.sessions.clone()
+    s.session_no = std.num.max(1u64, s.sessions.len())
+    if s.sessions.len() > 0u64 {
+        let latest = s.sessions[s.sessions.len() - 1u64]
+        s.active_session = if latest.ended_at is .None { latest.id.clone() } else { next_session_id(s) }
+    }
     s.cfg = book.cfg
+    refresh_amount_fields(mut s)
     s.entries.clear()
     for i in 0..book.entries.len() {
         let stored = book.entries[i]
@@ -86,6 +115,8 @@ fn load_active(mut s: App) {
             raw: .Some(raw)
             o: result
             nb: stored.nb ?? false
+            screen: stored.screen.clone()
+            wager: stored.wager.clone()
             score_hit: stored.score_hit
             manual_amount: stored.manual_amount
         })
@@ -111,26 +142,25 @@ fn sync_book(mut s: App) {
             raw: raw
             cfg: source.cfg
             nb: .Some(source.nb)
-            screen: .None
-            wager: .None
+            screen: source.screen.clone()
+            wager: source.wager.clone()
             score_hit: source.score_hit
             manual_amount: source.manual_amount
         })
     }
-    let sessions = Vec.new<betr.core.Session>()
-    for i in 0..entries.len() {
-        let id = entries[i].s.clone()
-        let found = false
-        for j in 0..sessions.len() { if sessions[j].id == id { found = true } }
-        if !found { sessions.push(betr.core.Session { id: id, start: entries[i].t, ended_at: .None, end_reason: .None, missed_roll: .None }) }
+    if !session_exists(s, s.active_session) {
+        let stamp = s.now_ms
+        for entry in entries {
+            if entry.s == s.active_session {
+                stamp = entry.t
+                break
+            }
+        }
+        s.sessions.push(betr.core.Session { id: s.active_session.clone(), start: stamp, ended_at: .None, end_reason: .None, missed_roll: .None })
     }
-    let active_id = "session-${s.session_no}"
-    let active_found = false
-    for j in 0..sessions.len() { if sessions[j].id == active_id { active_found = true } }
-    if !active_found { sessions.push(betr.core.Session { id: active_id, start: if s.entries.is_empty() { 0.0 } else { s.entries[s.entries.len() - 1u64].t }, ended_at: .None, end_reason: .None, missed_roll: .None }) }
     s.data.cur = betr.core.Cur { site: s.data.cur.site, game: s.game }
     let key = "${s.data.cur.site}:${game_key(s.game)}"
-    s.data.books.insert(key, betr.core.Book { cfg: s.cfg, sessions: sessions, entries: entries })
+    s.data.books.insert(key, betr.core.Book { cfg: s.cfg, sessions: s.sessions.clone(), entries: entries })
 }
 
 fn json_quote(text: str) -> str {
@@ -139,78 +169,97 @@ fn json_quote(text: str) -> str {
 
 fn queue_save(mut s: App) {
     sync_book(mut s)
+    s.data.saved_at = std.num.max(s.data.saved_at, s.now_ms)
+    s.save_dirty = true
+    send_pending_save(mut s)
+}
+
+fn send_pending_save(mut s: App) {
+    if !s.loaded || s.saving || !s.save_dirty { return }
+    let .Some(etag) = s.store_etag else {
+        s.save_error = .Some("Storage version unavailable")
+        return
+    }
     let data_json = betr.core.encode(s.data)
     let command = std.bytes.Bytes.with_capacity(data_json.len() + 96u64)
     command.push_str("{\"op\":\"store.save\",\"data\":")
     command.push_str(data_json)
-    if s.store_etag is .Some(etag) {
-        command.push_str(",\"etag\":")
-        command.push_str(json_quote(etag))
-    }
+    command.push_str(",\"etag\":")
+    command.push_str(json_quote(etag))
     command.push_str("}")
     s.bridge_out.push(command.to_str() ?? "")
+    s.save_dirty = false
     s.saving = true
     s.save_error = .None
 }
 
 fn recalc(mut s: App) {
-    s.result = betr.core.run(s.entries, s.cfg)
+    let current = Vec.new<betr.core.PlayEntry>()
+    for entry in s.entries {
+        if entry.s == s.active_session { current.push(entry.clone()) }
+    }
+    s.result = betr.core.run(current, s.cfg)
+    if s.game == .Kickoff { s.draw_signal = betr.core.kickoff_draw_signal(s.entries, s.active_session) }
 }
 
 fn persist_settings(mut s: App) {
-    if s.cfg.prog == .Fib || s.cfg.prog == .FibLadder || s.cfg.prog == .FibClimber { s.cfg.recovery = 0u8 }
+    if is_fibonacci(s.cfg.prog) { s.cfg.recovery = 0u8 }
     recalc(mut s)
     s.status = "Strategy settings updated"
     queue_save(mut s)
 }
 
-fn select_game(mut s: App, game: betr.core.GameId, wait_win: u8) {
-    s.recorder_ocr_pending = false
-    s.recorder_frame = ""
-    s.recorder_captured_at = 0u64
-    s.recorder_candidate = ""
-    s.recorder_candidate_at = 0u64
-    s.recorder_candidate_frame = ""
+fn select_game(mut s: App, game: betr.core.GameId) {
+    if s.game == game { return }
+    leave_book(mut s)
     s.data.cur = betr.core.Cur { site: s.data.cur.site, game: game }
     load_active(mut s)
-    s.cfg.wait_win = wait_win
     s.status = "${game_name(game)} selected"
+    queue_save(mut s)
+}
+
+fn store_round(mut s: App, move raw: betr.core.Raw, outcome: betr.core.Outcome, at: f64, move screen: Option<betr.core.ScreenEntry>) {
+    let previous = if s.entries.is_empty() { 0.0 } else { s.entries[s.entries.len() - 1u64].t + 1.0 }
+    let wager: Option<betr.core.Wager> = if screen.is_some() { .Some(.Unknown) } else { .None }
+    s.entries.push(betr.core.PlayEntry {
+        t: std.num.max(at, previous)
+        s: s.active_session.clone()
+        cfg: s.cfg
+        side: outcome.side
+        loss_all: outcome.loss_all
+        raw: .Some(move raw)
+        o: outcome
+        nb: s.no_bet
+        score_hit: .None
+        screen: move screen
+        wager: move wager
+        manual_amount: s.manual_amount
+    })
+    clear_pending(mut s)
+    s.no_bet = false
     recalc(mut s)
+    s.status = "Recorded"
+    announce_round(mut s, outcome)
     queue_save(mut s)
 }
 
 fn record_raw(mut s: App, raw: betr.core.Raw, outcome: betr.core.Outcome) {
-    s.entries.push(betr.core.PlayEntry {
-        t: s.entries.len().to_f64()
-        s: "session-${s.session_no}"
-        cfg: s.cfg
-        side: outcome.side
-        loss_all: outcome.loss_all
-        raw: .Some(raw.clone())
-        o: outcome
-        nb: s.no_bet
-        score_hit: .Some(s.score_hit)
-        manual_amount: s.manual_amount
-    })
-    s.pending_dice.clear()
-    s.pending_cards.clear()
-    s.pending_rank = .None
-    s.no_bet = false
-    s.score_hit = false
-    s.manual_amount = .None
-    recalc(mut s)
-    s.status = "Recorded"
-    queue_save(mut s)
+    store_round(mut s, raw.clone(), outcome, s.now_ms, .None)
 }
 
-fn record(mut s: App, side: Option<betr.core.Side>, loss_all: bool) {
+fn record_screen(mut s: App, move raw: betr.core.Raw, outcome: betr.core.Outcome, move screen: betr.core.ScreenEntry) {
+    let recorded_at = screen.captured_at
+    store_round(mut s, move raw, outcome, recorded_at, .Some(move screen))
+}
+
+fn record(mut s: App, side: Option<betr.core.Side>) {
     let winner = match side {
         .Some(.A) => betr.core.ResultSide.A
         .Some(.B) => betr.core.ResultSide.B
         .None => betr.core.ResultSide.Tie
     }
     let raw = betr.core.Raw.Winner(winner)
-    record_raw(mut s, raw, betr.core.Outcome { side: side, loss_all: loss_all, tie: side is .None })
+    record_raw(mut s, raw, outcome_for(s.game, raw))
 }
 
 fn rank_text(rank: u8) -> str {
@@ -260,47 +309,106 @@ fn add_suit(mut s: App, value: u8) {
     }
     s.pending_cards.push(card)
     s.pending_rank = .None
-    if s.pending_cards.len() == 6u64 {
-        let raw = betr.core.Raw.Cards { cards: s.pending_cards.clone(), order: .Grouped }
+    if s.game == .TeenPatti && s.pending_cards.len() == 6u64 {
+        let raw = betr.core.Raw.Cards { cards: s.pending_cards.clone(), order: .Alternating }
         record_raw(mut s, raw, outcome_for(s.game, raw))
         return
     }
-    if s.game == .Baccarat && s.pending_cards.len() >= 4u64 {
+    if s.game == .Baccarat {
         let table = betr.core.baccarat_tableau(s.pending_cards)
         if table.complete {
-            let raw = betr.core.Raw.Cards { cards: s.pending_cards.clone(), order: .Grouped }
+            let raw = betr.core.Raw.Cards { cards: s.pending_cards.clone(), order: .Alternating }
             record_raw(mut s, raw, outcome_for(s.game, raw))
             return
         }
+        let next = if table.next_player == .Some(true) { "Player" } else { "Banker" }
+        s.status = "Card ${s.pending_cards.len()} entered · Deal to ${next}"
+        return
     }
     s.status = "Card ${s.pending_cards.len()} entered"
 }
 
+fn clear_pending(mut s: App) {
+    s.pending_dice.clear()
+    s.pending_cards.clear()
+    s.pending_rank = .None
+    s.manual_amount = .None
+    s.status = "Pending entry cleared"
+}
+
+fn last_active_entry(s: App) -> Option<u64> {
+    if s.entries.is_empty() { return .None }
+    let last = s.entries.len() - 1u64
+    if s.entries[last].s == s.active_session { .Some(last) } else { .None }
+}
+
 fn undo_entry(mut s: App) {
-    if s.entries.len() > 0u64 {
-        let last = try { s.entries.pop()? } catch { std.NotFound { .. } => betr.core.PlayEntry {} }
+    if s.pending_rank.is_some() {
+        s.pending_rank = .None
+    } else if !s.pending_cards.is_empty() {
+        let _card = s.pending_cards.pop() ?? ""
+    } else if !s.pending_dice.is_empty() {
+        let _die = s.pending_dice.pop() ?? 0u8
+    } else if last_active_entry(s).is_some() {
+        let last = try { s.entries.pop()? } catch { std.NotFound { .. } => return }
         s.no_bet = last.nb
-        s.score_hit = last.score_hit ?? false
         s.manual_amount = last.manual_amount
         recalc(mut s)
         s.status = "Last result undone"
         queue_save(mut s)
+        return
+    } else {
+        return
     }
+    s.status = "Pending entry undone"
 }
 
-fn clear_session(mut s: App) {
-    s.entries.clear()
-    s.session_no = 1u64
+fn toggle_score_hit(mut s: App) {
+    if s.game != .Kickoff { return }
+    let .Some(last) = last_active_entry(s) else { s.status = "Record a roll first"; return }
+    let marked = !(s.entries[last].score_hit ?? false)
+    s.entries[last].score_hit = .Some(marked)
     recalc(mut s)
-    s.status = "Session cleared"
+    s.status = if marked { "Latest roll: score hit marked" } else { "Latest roll: score hit removed" }
     queue_save(mut s)
 }
 
-fn new_session(mut s: App) {
-    s.session_no += 1u64
+fn leave_session(mut s: App) {
+    clear_pending(mut s)
     s.no_bet = false
-    s.score_hit = false
-    s.manual_amount = .None
+    if s.recorder_active {
+        s.recorder_active = false
+        s.bridge_out.push("{\"op\":\"capture.stop\"}")
+    }
+    reset_recorder(mut s)
+    if s.game == .Baccarat || last_active_entry(s).is_none() { return }
+    let key = "${s.data.cur.site}:${game_key(s.game)}"
+    let .Some(book) = s.data.books.lookup_str(key) else { return }
+    let entries = Vec.new<betr.core.Entry>()
+    for entry in book.entries {
+        if entry.s == s.active_session { entries.push(entry.clone()) }
+    }
+    if entries.is_empty() { return }
+    let payload = betr.core.encode_session_payload(s.game, entries)
+    s.bridge_out.push("{\"op\":\"live.sync\",\"data\":${payload}}")
+}
+
+fn advance_session(mut s: App) {
+    s.session_no += 1u64
+    s.active_session = next_session_id(s)
+}
+
+fn leave_book(mut s: App) {
+    leave_session(mut s)
+    if last_active_entry(s).is_some() {
+        advance_session(mut s)
+        sync_book(mut s)
+    }
+}
+
+fn new_session(mut s: App) {
+    leave_session(mut s)
+    advance_session(mut s)
     recalc(mut s)
     s.status = "New session"
     queue_save(mut s)
@@ -314,6 +422,8 @@ fn cycle_site(mut s: App) {
     }
     let next = (index + 1u64) % s.data.sites.len()
     let site_id = s.data.sites[next].id.clone()
+    if site_id == s.data.cur.site { return }
+    leave_book(mut s)
     s.data.cur.site = site_id
     load_active(mut s)
     s.status = "Site ${s.data.cur.site}"
@@ -321,6 +431,7 @@ fn cycle_site(mut s: App) {
 }
 
 fn add_site(mut s: App) {
+    leave_book(mut s)
     let count = s.data.sites.len() + 1u64
     let id = "site-${count}"
     s.data.sites.push(betr.core.Site { id: id.clone(), name: "Site ${count}" })
@@ -337,6 +448,8 @@ fn reset_data(mut s: App) {
     s.pending_cards.clear()
     s.pending_rank = .None
     s.session_no = 1u64
+    s.active_session = "session-1"
+    s.sessions.clear()
     s.cfg = betr.core.default_config(.SicBo)
     s.game = .SicBo
     s.loaded = true
@@ -365,11 +478,11 @@ fn speech_result(mut s: App, text: str) -> bool {
     if is_command && speech.commands.len() == 1u64 {
         let cmd = speech.commands[0u64]
         if cmd == "undo" { undo_entry(mut s) }
-        else if cmd == "clear" { clear_session(mut s) }
+        else if cmd == "clear" { clear_pending(mut s) }
         else if cmd == "newSession" { new_session(mut s) }
-        else if cmd == "wa" { record(mut s, .Some(.A), false) }
-        else if cmd == "wb" { record(mut s, .Some(.B), false) }
-        else if cmd == "wt" && s.game != .SicBo { record(mut s, .None, s.game == .Kickoff) }
+        else if cmd == "wa" { record(mut s, .Some(.A)) }
+        else if cmd == "wb" { record(mut s, .Some(.B)) }
+        else if cmd == "wt" && s.game != .SicBo { record(mut s, .None) }
         else { s.status = "Speech command unavailable for this game"; return false }
         return true
     }
@@ -471,32 +584,54 @@ fn analysis_lines(s: App) -> Vec<str> {
 
 fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
     match msg {
-        .RecordA => record(mut s, .Some(.A), false)
-        .RecordB => record(mut s, .Some(.B), false)
-        .Draw => record(mut s, .None, s.game == .Kickoff)
-        .SicBo => select_game(mut s, .SicBo, 0u8)
-        .Kickoff => select_game(mut s, .Kickoff, 1u8)
-        .TeenPatti => select_game(mut s, .TeenPatti, 1u8)
-        .Baccarat => select_game(mut s, .Baccarat, 1u8)
+        .RecordA => record(mut s, .Some(.A))
+        .RecordB => record(mut s, .Some(.B))
+        .Draw => record(mut s, .None)
+        .SicBo => select_game(mut s, .SicBo)
+        .Kickoff => select_game(mut s, .Kickoff)
+        .TeenPatti => select_game(mut s, .TeenPatti)
+        .Baccarat => select_game(mut s, .Baccarat)
         .Undo => undo_entry(mut s)
-        .Clear => clear_session(mut s)
+        .Clear => clear_pending(mut s)
         .NewSession => new_session(mut s)
         .NoBet => { s.no_bet = !s.no_bet; s.status = if s.no_bet { "No Bet armed" } else { "No Bet disarmed" } }
-        .ScoreHit => if s.game == .Kickoff { s.score_hit = !s.score_hit; s.status = if s.score_hit { "Score hit armed" } else { "Score hit disarmed" } }
-        .Settings => { s.settings_open = !s.settings_open; s.recorder_open = false }
+        .ScoreHit => toggle_score_hit(mut s)
+        .Settings => {
+            s.settings_open = !s.settings_open
+            s.recorder_open = false
+            s.confirm_reset = false
+            if s.settings_open { refresh_amount_fields(mut s) }
+        }
         .Recorder => { s.recorder_open = !s.recorder_open; s.settings_open = false }
-        .SettingsTab(tab) => { if tab < 2u8 { s.settings_tab = tab } }
+        .SettingsTab(tab) => { if tab < 2u8 { s.settings_tab = tab; s.confirm_reset = false } }
         .Voice => {
             s.voice_enabled = !s.voice_enabled
+            s.data.voice_entry = s.voice_enabled
+            queue_save(mut s)
             s.status = if s.voice_enabled { "Voice enabled" } else { "Voice disabled" }
             s.bridge_out.push(if s.voice_enabled { "{\"op\":\"speech.start\"}" } else { "{\"op\":\"speech.stop\"}" })
         }
-        .Confirm => { s.recorder_ocr_pending = false; s.recorder_frame = ""; s.recorder_candidate = ""; s.status = "Capture request queued"; s.bridge_out.push("{\"op\":\"capture.start\"}") }
-        .Cancel => { s.recorder_ocr_pending = false; s.recorder_frame = ""; s.recorder_candidate = ""; s.status = "Capture stopped"; s.bridge_out.push("{\"op\":\"capture.stop\"}") }
-        .Digit(value) => if s.game == .SicBo || s.game == .Kickoff { add_die(mut s, value) } else { add_rank(mut s, if value == 1u8 { 14u8 } else { value }) }
+        .Confirm => if s.recorder_open && !s.recorder_active {
+            reset_recorder(mut s)
+            s.capture_area = .None
+            s.recorder_active = true
+            s.status = "Select a screen, window, or tab to share"
+            s.bridge_out.push("{\"op\":\"capture.start\",\"requireArea\":true}")
+        }
+        .Cancel => if s.recorder_active {
+            handle_capture_stopped(mut s)
+            s.bridge_out.push("{\"op\":\"capture.stop\"}")
+        }
+        .CaptureAreaSelect => if s.recorder_active { s.bridge_out.push("{\"op\":\"capture.draw_area\"}") }
+        .CaptureRotate => if s.recorder_active { s.bridge_out.push("{\"op\":\"capture.rotate\"}") }
+        .Digit(value) => {
+            if s.game == .SicBo || s.game == .Kickoff { add_die(mut s, value) }
+            else if s.pending_rank.is_some() && value >= 1u8 && value <= 4u8 { add_suit(mut s, value - 1u8) }
+            else { add_rank(mut s, if value == 1u8 { 14u8 } else { value }) }
+        }
         .Rank(value) => add_rank(mut s, value)
         .Suit(value) => add_suit(mut s, value)
-        .ClearPending => { s.pending_dice.clear(); s.pending_cards.clear(); s.pending_rank = .None; s.status = "Pending entry cleared" }
+        .ClearPending => clear_pending(mut s)
         .GroupStep(step) => {
             let n = s.cfg.n.to_i8() + step
             s.cfg.n = if n < 4i8 { 7u8 } else if n > 7i8 { 4u8 } else { n.to_u8() }
@@ -504,18 +639,52 @@ fn on(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
         }
         .UnitStep(step) => {
             if step > 0i8 { s.cfg.unit += 1.0 } else if s.cfg.unit > 1.0 { s.cfg.unit -= 1.0 }
+            s.unit_field.set(std.text.show(s.cfg.unit))
             persist_settings(mut s)
         }
+        .EditAmount { field, change } => edit_amount(mut s, field, change)
+        .ApplyAmounts => { let _ = apply_amounts(mut s) }
+        .CycleWait(wait) => cycle_wait(mut s, wait)
+        .CycleFibBank => cycle_fib_bank(mut s)
+        .ToggleEntryMode => if s.game == .TeenPatti {
+            s.cfg.entry_mode = .Some(if s.cfg.entry_mode == .Some(.Quick) { .Cards } else { .Quick })
+            clear_pending(mut s)
+            persist_settings(mut s)
+        }
+        .MaxPlay => max_play(mut s)
         .SetProgression(prog) => { s.cfg.prog = prog; persist_settings(mut s) }
         .SetRecovery(value) => { if value <= 4u8 { s.cfg.recovery = value; persist_settings(mut s) } }
         .Analysis(tab) => { if tab < 4u8 { s.analysis_tab = tab } }
         .SiteCycle => cycle_site(mut s)
         .AddSite => add_site(mut s)
-        .CloseSheet => { s.settings_open = false; s.recorder_open = false }
+        .CloseSheet => { s.settings_open = false; s.recorder_open = false; s.confirm_reset = false }
         .ToggleAudio => { s.data.audio_feedback = !s.data.audio_feedback; s.status = if s.data.audio_feedback { "Audio feedback on" } else { "Audio feedback off" }; queue_save(mut s) }
-        .Export => { s.bridge_out.push("{\"op\":\"file.export\"}"); s.status = "Backup export queued" }
+        .ToggleVoiceEntry => {
+            s.data.voice_entry = !s.data.voice_entry
+            if !s.data.voice_entry && s.voice_enabled {
+                s.voice_enabled = false
+                s.bridge_out.push("{\"op\":\"speech.stop\"}")
+            }
+            s.status = if s.data.voice_entry { "Voice entry enabled" } else { "Voice entry disabled" }
+            queue_save(mut s)
+        }
+        .Export => {
+            sync_book(mut s)
+            let data_json = betr.core.encode(s.data)
+            s.bridge_out.push("{\"op\":\"file.export\",\"data\":${data_json}}")
+            s.status = "Backup export queued"
+        }
         .Import => { s.bridge_out.push("{\"op\":\"file.import\"}"); s.status = "Backup import queued" }
-        .ResetData => reset_data(mut s)
+        .ResetData => {
+            if s.confirm_reset {
+                s.confirm_reset = false
+                reset_data(mut s)
+                refresh_amount_fields(mut s)
+            } else {
+                s.confirm_reset = true
+                s.status = "Confirm to erase all saved books and settings"
+            }
+        }
     }
     move cmds
 }

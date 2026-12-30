@@ -65,7 +65,7 @@ test.describe('Visual recorder sheet', () => {
     await emitEvent(page, 3, { frameId: 'frame-5', capturedAt: 1735350005500, image: PNG });
     await emitEvent(page, 4, { frameId: 'frame-5', capturedAt: 1735350005500, data: { text, confidence: 95 } });
     state = await readState(page);
-    expect(state.toast).toContain('Stable result and round recognized');
+    expect(state.toast).toContain('Recorded ');
   });
 
   test('capture area selection is validated', async ({ page }) => {

@@ -50,7 +50,7 @@ pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malforme
         }
         for entry in book.entries {
             if session_index.lookup(entry.s) is .Some(index) {
-                let outcome = betr.core.kickoff_outcome(entry.raw.clone())
+                let outcome = betr.core.kickoff_outcome(entry.raw)
                 let colour = if outcome.tie { Colour.Draw } else if outcome.side is .Some(.A) { Colour.A } else { Colour.B }
                 sessions[index].push(colour)
                 rows.push(colour)

@@ -2,7 +2,7 @@ namespace betr.web
 
 @export("open_surface")
 pub fn open_surface(width: f32, height: f32, reduced: bool) -> u64 {
-    let cfg = betr.core.Config { n: 5u8, prog: .Double, unit: 1.0, payout: 1.0 }
+    let cfg = betr.core.default_config(.SicBo)
     let model = App { cfg: cfg, data: betr.core.create_default(), result: betr.core.run(Vec.new<betr.core.PlayEntry>(), cfg), bridge_out: ["{\"op\":\"store.load\"}"] }
     std.hot.box_new<State>(State { model: model, surface: ui.web.Surface.open<Msg>(width, height, reduced) })
 }
@@ -12,10 +12,21 @@ pub fn close_surface(handle: u64) -> bool {
     std.hot.try_box_drop<State>(handle)
 }
 
+@export("set_clock_origin")
+pub fn set_clock_origin(handle: u64, origin: f64) -> bool {
+    if !betr.core.is_stamp(origin) { return false }
+    let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
+    defer { std.hot.box_put<State>(handle, move s) }
+    s.model.clock_origin = origin
+    s.model.now_ms = origin
+    true
+}
+
 @export("step_surface")
 pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i32, mut header: [u32]) -> u32 {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return 0u32 }
     defer { std.hot.box_put<State>(handle, move s) }
+    s.model.now_ms = s.model.clock_origin + (now_ns / 1000000u64).to_f64()
     let h = s.surface.step_with(mut s.model, now_ns, kind, mods, a, b, draw, on)
     ui.web.write_header(h, mut header)
 }
@@ -24,6 +35,7 @@ pub fn step_surface(handle: u64, now_ns: u64, kind: u32, mods: u32, a: i32, b: i
 pub fn edit_surface(handle: u64, id: u64, time_ns: u64, basis: u64, command: u32, anchor: u32, caret: u32, data: [u8]) -> bool {
     let .Some(s) = std.hot.try_box_take<State>(handle) else { return false }
     defer { std.hot.box_put<State>(handle, move s) }
+    s.model.now_ms = s.model.clock_origin + (time_ns / 1000000u64).to_f64()
     s.surface.edit_with(mut s.model, id, time_ns, basis, command, anchor, caret, data, draw, on)
 }
 

@@ -7,17 +7,24 @@ const fs = require('node:fs');
   for (const key of ['fetch', 'localStorage', 'navigator', 'document', 'Tesseract', 'SpeechRecognition', 'webkitSpeechRecognition', 'Blob', 'URL', 'speechSynthesis', 'SpeechSynthesisUtterance']) original[key] = globalThis[key];
   const events = [];
   const memory = new WebAssembly.Memory({ initial: 1 });
+  let commandText = '{"op":"announce","text":"ready"}\n';
+  let drainAttempts = [];
   const ui = {
     memory,
     allocBytes: bytes => {
       const ptr = bytes.length === 65536 ? 0 : 64;
+      if (ptr + bytes.length > memory.buffer.byteLength) {
+        memory.grow(Math.ceil((ptr + bytes.length - memory.buffer.byteLength) / 65536));
+      }
       new Uint8Array(memory.buffer, ptr, bytes.length).set(bytes);
       return ptr;
     },
     freeBytes: () => {},
     callExport(name, ...args) {
       if (name === 'bridge_drain') {
-        const bytes = new TextEncoder().encode('{"op":"announce","text":"ready"}\n');
+        const bytes = new TextEncoder().encode(commandText);
+        drainAttempts.push(args[1]);
+        if (args[1] < bytes.length) return bytes.length;
         new Uint8Array(memory.buffer, args[0], bytes.length).set(bytes);
         return bytes.length;
       }
@@ -73,6 +80,16 @@ const fs = require('node:fs');
     await bridge.drain();
     assert.deepEqual(events.pop(), { id: 10, payload: { op: 'announce', message: 'Speech output is unsupported' } });
 
+    const extended = 'R'.repeat(90000);
+    commandText = JSON.stringify({ op: 'announce', text: extended }) + '\n';
+    drainAttempts = [];
+    let announcement;
+    globalThis.SpeechSynthesisUtterance = class { constructor(text) { this.text = text; } };
+    globalThis.speechSynthesis = { speak(message) { announcement = message.text; } };
+    await bridge.drain();
+    assert.deepEqual(drainAttempts, [65536, commandText.length]);
+    assert.equal(announcement, extended);
+
     let workerOptions;
     globalThis.Tesseract = { createWorker: async (_lang, _oem, options) => {
       workerOptions = options;
@@ -83,13 +100,14 @@ const fs = require('node:fs');
       workerPath: '/vendor/tesseract/worker.min.js',
       corePath: '/vendor/tesseract',
       langPath: '/vendor/tesseract/lang-data',
+      cacheMethod: 'none',
       workerBlobURL: false,
       errorHandler: workerOptions.errorHandler
     });
     assert.equal(typeof workerOptions.errorHandler, 'function');
     assert.deepEqual(events.pop(), {
       id: 4,
-      payload: { frameId: 'manual-ocr-1', capturedAt: 123, data: { text: 'raw OCR', confidence: 0, result: 'unmodified' } }
+      payload: { frameId: 'manual-ocr-1', capturedAt: 123, data: { text: 'raw OCR', confidence: 0 } }
     });
 
     await bridge.dispose();

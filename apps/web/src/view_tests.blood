@@ -36,3 +36,9 @@ test "closed sheets emit no overlay nodes" {
     assert w.slab.v.decl.find(ui.key("root").child("recorder-sheet")) is .None
     assert w.slab.v.decl.find(ui.key("root").child("settings-sheet")) is .None
 }
+test "profit target displays the amount remaining or reached" {
+    assert target_progress(.None, 5.0).is_empty()
+    assert target_progress(.Some(0.0), 5.0).is_empty()
+    assert target_progress(.Some(15.0), 5.0) == "TARGET 15 · NEED 10"
+    assert target_progress(.Some(15.0), 15.0) == "TARGET 15 · REACHED"
+}

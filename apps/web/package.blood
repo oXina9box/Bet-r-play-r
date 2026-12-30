@@ -2,7 +2,7 @@ Package {
     name: "betr.web"
     src: "src"
     caps: []
-    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "edit_surface", "read_surface_text", "read_surface_quads", "read_surface_tris", "read_surface_icons", "read_surface_runs", "read_surface_glyphs", "read_surface_strokes", "read_surface_images", "read_surface_clips", "read_surface_controls", "read_surface_names", "read_surface_surfaces", "bridge_op", "bridge_drain", "state_json"] }
+    ffi: Ffi { symbols: ["open_surface", "close_surface", "step_surface", "set_clock_origin", "edit_surface", "read_surface_text", "read_surface_quads", "read_surface_tris", "read_surface_icons", "read_surface_runs", "read_surface_glyphs", "read_surface_strokes", "read_surface_images", "read_surface_clips", "read_surface_controls", "read_surface_names", "read_surface_surfaces", "read_screen_dice", "bridge_op", "bridge_drain", "state_json"] }
     deps: [
         Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
         Dep { name: "ui.web", source: .Blood }

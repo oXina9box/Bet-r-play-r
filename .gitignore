@@ -25,3 +25,5 @@ live results/
 # Playwright artifacts
 tests/web/test-results/
 tests/web/playwright-report/
+
+archive/

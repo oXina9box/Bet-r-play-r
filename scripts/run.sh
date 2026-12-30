@@ -2,6 +2,11 @@
 set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$DIR"
+export PATH="$HOME/.blood/bin:$PATH"
+
+if [[ ! -s web/surface.wasm || -n "$(find apps/web libs/core -type f -newer web/surface.wasm -print -quit)" || workspace.blood -nt web/surface.wasm || package.lock -nt web/surface.wasm ]]; then
+  bash scripts/build-web.sh
+fi
 
 compatible() {
   [[ "$(curl -fsS --max-time 1 "http://127.0.0.1:$1/ping" 2>/dev/null)" == 'Bet-R Play-R' ]] &&

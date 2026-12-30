@@ -1,32 +1,46 @@
 namespace betr.web
 
 fn draw(s: App, mut v: ui.View<Msg>) {
-    v.key(.Char { ch: 'a' }, ui.Mods {}, .RecordA)
-    v.key(.Char { ch: 'b' }, ui.Mods {}, .RecordB)
-    v.key(.Char { ch: 't' }, ui.Mods {}, .Draw)
+    let dice = s.game == .SicBo || s.game == .Kickoff
+    let cards = !dice && !(s.game == .TeenPatti && s.cfg.entry_mode == .Some(.Quick))
     v.key(.Char { ch: 'x' }, ui.Mods {}, .NoBet)
     v.key(.Backspace, ui.Mods {}, .Undo)
     v.key(.Char { ch: 'u' }, ui.Mods {}, .Undo)
     v.key(.Escape, ui.Mods {}, .CloseSheet)
     v.key(.Char { ch: 'e' }, ui.Mods {}, .ClearPending)
-    v.key(.Space, ui.Mods {}, .Confirm)
-    v.key(.Char { ch: '0' }, ui.Mods {}, .ScoreHit)
-    v.key(.Char { ch: '1' }, ui.Mods {}, .Digit(1u8))
-    v.key(.Char { ch: '2' }, ui.Mods {}, .Digit(2u8))
-    v.key(.Char { ch: '3' }, ui.Mods {}, .Digit(3u8))
-    v.key(.Char { ch: '4' }, ui.Mods {}, .Digit(4u8))
-    v.key(.Char { ch: '5' }, ui.Mods {}, .Digit(5u8))
-    v.key(.Char { ch: '6' }, ui.Mods {}, .Digit(6u8))
-    v.key(.Char { ch: '7' }, ui.Mods {}, .Digit(7u8))
-    v.key(.Char { ch: '8' }, ui.Mods {}, .Digit(8u8))
-    v.key(.Char { ch: '9' }, ui.Mods {}, .Digit(9u8))
-    v.key(.Char { ch: 'k' }, ui.Mods {}, .Rank(13u8))
-    v.key(.Char { ch: 'q' }, ui.Mods {}, .Rank(12u8))
-    v.key(.Char { ch: 'j' }, ui.Mods {}, .Rank(11u8))
-    v.key(.Char { ch: 'h' }, ui.Mods {}, .Suit(0u8))
-    v.key(.Char { ch: 's' }, ui.Mods {}, .Suit(1u8))
-    v.key(.Char { ch: 'd' }, ui.Mods {}, .Suit(3u8))
-    v.key(.Char { ch: 'c' }, ui.Mods {}, .Suit(2u8))
+    if !cards {
+        v.key(.Char { ch: 'a' }, ui.Mods {}, .RecordA)
+        v.key(.Char { ch: 'b' }, ui.Mods {}, .RecordB)
+        if s.game != .SicBo { v.key(.Char { ch: 't' }, ui.Mods {}, .Draw) }
+    }
+    if s.game == .Kickoff {
+        v.key(.Char { ch: '0' }, ui.Mods {}, .ScoreHit)
+        v.key(.Char { ch: 'r' }, ui.Mods {}, .RecordA)
+    }
+    if dice || cards {
+        v.key(.Char { ch: '1' }, ui.Mods {}, .Digit(1u8))
+        v.key(.Char { ch: '2' }, ui.Mods {}, .Digit(2u8))
+        v.key(.Char { ch: '3' }, ui.Mods {}, .Digit(3u8))
+        v.key(.Char { ch: '4' }, ui.Mods {}, .Digit(4u8))
+        v.key(.Char { ch: '5' }, ui.Mods {}, .Digit(5u8))
+        v.key(.Char { ch: '6' }, ui.Mods {}, .Digit(6u8))
+    }
+    if cards {
+        v.key(.Char { ch: '7' }, ui.Mods {}, .Rank(7u8))
+        v.key(.Char { ch: '8' }, ui.Mods {}, .Rank(8u8))
+        v.key(.Char { ch: '9' }, ui.Mods {}, .Rank(9u8))
+        v.key(.Char { ch: 'a' }, ui.Mods {}, .Rank(14u8))
+        v.key(.Char { ch: 'k' }, ui.Mods {}, .Rank(13u8))
+        v.key(.Char { ch: 'q' }, ui.Mods {}, .Rank(12u8))
+        v.key(.Char { ch: 'j' }, ui.Mods {}, .Rank(11u8))
+        v.key(.Char { ch: 't' }, ui.Mods {}, .Rank(10u8))
+        v.key(.Char { ch: '0' }, ui.Mods {}, .Rank(10u8))
+        v.key(.Char { ch: 'h' }, ui.Mods {}, .Suit(0u8))
+        v.key(.Char { ch: 's' }, ui.Mods {}, .Suit(1u8))
+        v.key(.Char { ch: 'c' }, ui.Mods {}, .Suit(2u8))
+        v.key(.Char { ch: 'd' }, ui.Mods {}, .Suit(3u8))
+        if s.pending_rank.is_some() { v.key(.Space, ui.Mods {}, .Suit(0u8)) }
+    }
 
     let dark = col_paper()
     let ink = col_ink()
@@ -57,31 +71,41 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         v.text("game-title", "${game_name(s.game)}  ·  SESSION ${s.session_no}", dim)
 
         // Command Panel: next side, stake, step, target/risk badges, urgency banner.
+        let stats = betr.core.stats(s.result.rows, 6u64)
         v.row("command-deck", ui.Box { gap: 18.0, align: .Center, style: panel }, |mut v| {
             v.col("advice", ui.Box { gap: 4.0 }, |mut v| {
                 v.text("phase", "${phase_name(s.result.next.phase)}  ·  GROUP ${s.cfg.n}", dim)
-                v.text("next-side", "NEXT  ${side_name(s.result.next.side)}", accent)
+                let (name_a, name_b) = game_sides(s.game)
+                let advised = match s.result.next.side { .Some(.A) => name_a, .Some(.B) => name_b, .None => "—" }
+                v.text("next-side", "NEXT  ${advised}", accent)
                 v.text("stake", "STAKE  ${s.result.next.amount}", other)
             })
             v.spacer("deck-space", .Fill, .Fixed { pt: 1.0 })
             v.col("target-badges", ui.Box { gap: 4.0, align: .End }, |mut v| {
-                v.text("target-profit", "TARGET  ${s.cfg.target_profit}", ui.StyleId.none())
+                let progress = target_progress(s.cfg.target_profit, stats.net)
+                if !progress.is_empty() { v.text("target-profit", progress, ui.StyleId.none()) }
                 v.text("risk-badge", if s.cfg.recovery > 0u8 { "RISK  REC ${s.cfg.recovery}" } else { "RISK  NONE" }, dim)
             })
             v.spacer("deck-space-2", .Fill, .Fixed { pt: 1.0 })
             v.col("session-stats", ui.Box { gap: 4.0, align: .End }, |mut v| {
-                let stats = betr.core.stats(s.result.rows, 6u64)
                 v.text("record-count", "${stats.entries} ROLLS", ui.StyleId.none())
                 v.text("record-net", "NET  ${stats.net}", ui.StyleId.none())
                 v.text("record-busts", "BUSTS  ${stats.bust}", dim)
             })
         })
+        if s.game == .Kickoff {
+            let signal = s.draw_signal
+            let title = if signal.play { "PLAY DRAW" } else { "WAIT DRAW" }
+            v.text("kickoff-draw-signal", "${title} · ${signal.reason}", if signal.play { accent } else { dim })
+        }
         v.rect("rule-entry", ui.Box { h: .Fixed(1.0), style: v.style(ui.Style { bg: .Some(col_rule()) }) })
 
         // Entry Dock: pending cards/dice, keypad, action row.
-        v.text("entry-label", if s.game == .SicBo || s.game == .Kickoff { "QUICK RESULT  ·  A / B / T  OR  DICE KEYS" } else { "QUICK RESULT  ·  A / B / T  OR  RANK + SUIT KEYS" }, dim)
-        if s.game == .SicBo || s.game == .Kickoff {
-            v.text("dice-pending", "DICE ${s.pending_dice.len()} / ${if s.game == .SicBo { 3u64 } else { 2u64 }}", dim)
+        if dice {
+            v.text("entry-label", "DICE · A / B FOR QUICK RESULT", dim)
+            let entered = s.pending_dice.map(|die| std.text.show(die))
+            let values = std.text.join(entered, " · ")
+            v.text("dice-pending", "DICE ${s.pending_dice.len()} / ${if s.game == .SicBo { 3u64 } else { 2u64 }} · ${values}", dim)
             v.row("dice-pad", ui.Box { gap: 6.0 }, |mut v| {
                 v.button_box("die-1", "1", .Fill, .Fixed(34.0), control, .Digit(1u8))
                 v.button_box("die-2", "2", .Fill, .Fixed(34.0), control, .Digit(2u8))
@@ -91,8 +115,15 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                 v.button_box("die-6", "6", .Fill, .Fixed(34.0), control, .Digit(6u8))
                 v.button_box("dice-clear", "CLR", .Fixed(48.0), .Fixed(34.0), control, .ClearPending)
             })
-        } else {
-            v.text("cards-pending", "CARDS ${s.pending_cards.len()}  ·  ${match s.pending_rank { .Some(r) => r, .None => "SELECT RANK" }}", dim)
+        } else if cards {
+            let next_hand = if s.game == .Baccarat {
+                if betr.core.baccarat_tableau(s.pending_cards).next_player == .Some(true) { "PLAYER" } else { "BANKER" }
+            } else if s.pending_cards.len() % 2u64 == 0u64 { "PLAYER A" } else { "PLAYER B" }
+            v.text("cards-pending", "${next_hand} · CARD ${s.pending_cards.len() + 1u64} · ${s.pending_rank ?? "SELECT RANK"}", dim)
+            if !s.pending_cards.is_empty() {
+                let hand = std.text.join(s.pending_cards, " · ")
+                v.text("cards-dealt", hand, dim)
+            }
             v.row("rank-pad-high", ui.Box { gap: 4.0 }, |mut v| {
                 v.button_box("rank-a", "A", .Fill, .Fixed(34.0), control, .Rank(14u8))
                 v.button_box("rank-k", "K", .Fill, .Fixed(34.0), control, .Rank(13u8))
@@ -119,9 +150,10 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             })
         }
         v.row("entry-buttons", ui.Box { gap: 8.0 }, |mut v| {
-            v.button_box("entry-a", "A · SIDE A", .Fill, .Fixed(34.0), control, .RecordA)
-            v.button_box("entry-b", "B · SIDE B", .Fill, .Fixed(34.0), control, .RecordB)
-            if s.game != .SicBo { v.button_box("entry-tie", "T · DRAW", .Fill, .Fixed(34.0), control, .Draw) }
+            let (side_a, side_b) = game_sides(s.game)
+            v.button_box("entry-a", side_a, .Fill, .Fixed(34.0), control, .RecordA)
+            v.button_box("entry-b", side_b, .Fill, .Fixed(34.0), control, .RecordB)
+            if s.game != .SicBo { v.button_box("entry-tie", if s.game == .Kickoff { "DRAW" } else { "TIE" }, .Fill, .Fixed(34.0), control, .Draw) }
         })
         v.row("action-buttons", ui.Box { gap: 6.0 }, |mut v| {
             v.button_box("action-no-bet", if s.no_bet { "NO BET ON" } else { "NO BET" }, .Fill, .Fixed(32.0), control, .NoBet)
@@ -130,7 +162,8 @@ fn draw(s: App, mut v: ui.View<Msg>) {
             v.button_box("action-session", "NEW", .Fill, .Fixed(32.0), control, .NewSession)
         })
         if s.game == .Kickoff {
-            v.button_box("action-score-hit", if s.score_hit { "SCORE HIT ON" } else { "SCORE HIT" }, .Fill, .Fixed(32.0), control, .ScoreHit)
+            let marked = if last_active_entry(s) is .Some(i) { s.entries[i].score_hit ?? false } else { false }
+            v.button_box("action-score-hit", if marked { "SCORE HIT ON" } else { "SCORE HIT" }, .Fill, .Fixed(32.0), control, .ScoreHit)
         }
         v.row("panel-toggles", ui.Box { gap: 6.0 }, |mut v| {
             v.button_box("settings", if s.settings_open { "SETTINGS ON" } else { "SETTINGS" }, .Fill, .Fixed(32.0), control, .Settings)
@@ -201,22 +234,25 @@ fn draw(s: App, mut v: ui.View<Msg>) {
                         v.button_box("recovery-3", "REC 3", .Fill, .Fixed(30.0), control_style(mut v), .SetRecovery(3u8))
                         v.button_box("recovery-4", "REC 4", .Fill, .Fixed(30.0), control_style(mut v), .SetRecovery(4u8))
                     })
-                    v.row("settings-data-actions", ui.Box { gap: 4.0 }, |mut v| {
-                        v.button_box("toggle-audio", if s.data.audio_feedback { "AUDIO ON" } else { "AUDIO OFF" }, .Fill, .Fixed(30.0), control_style(mut v), .ToggleAudio)
-                        v.button_box("export-data", "EXPORT", .Fill, .Fixed(30.0), control_style(mut v), .Export)
-                        v.button_box("import-data", "IMPORT", .Fill, .Fixed(30.0), control_style(mut v), .Import)
-                        v.button_box("reset-data", "RESET", .Fill, .Fixed(30.0), control_style(mut v), .ResetData)
+                    amount_controls(s, mut v)
+                    v.row("settings-waits", ui.Box { gap: 4.0 }, |mut v| {
+                        v.button_box("wait-bust", "WAIT BUST ${s.cfg.wait_bust}", .Fill, .Fixed(30.0), control_style(mut v), .CycleWait(.Bust))
+                        v.button_box("wait-win", "WAIT WIN ${s.cfg.wait_win}", .Fill, .Fixed(30.0), control_style(mut v), .CycleWait(.Win))
+                        v.button_box("wait-factor", "FACTOR DELAY ${s.cfg.wait_bet}", .Fill, .Fixed(30.0), control_style(mut v), .CycleWait(.Factor))
                     })
+                    v.row("settings-presets", ui.Box { gap: 4.0 }, |mut v| {
+                        v.button_box("max-play", "MAX PLAY", .Fill, .Fixed(30.0), control_style(mut v), .MaxPlay)
+                        if is_fibonacci(s.cfg.prog) {
+                            let bank = s.cfg.fib_bank ?? 0u8
+                            v.button_box("fib-bank", if bank == 0u8 { "BANK RESET OFF" } else { "BANK RESET ${bank}U" }, .Fill, .Fixed(30.0), control_style(mut v), .CycleFibBank)
+                        }
+                        if s.game == .TeenPatti {
+                            v.button_box("teen-patti-mode", if s.cfg.entry_mode == .Some(.Quick) { "MODE QUICK" } else { "MODE CARDS" }, .Fill, .Fixed(30.0), control_style(mut v), .ToggleEntryMode)
+                        }
+                    })
+                    data_controls(s, mut v)
                 } else {
-                    v.text("recorder-title", "VISUAL RECORDER", v.style(ui.Style { color: .Some(col_amber()), font: font_display(16.0) }))
-                    v.text("recorder-status", "Browser capture is available through the bridge.", dim2)
-                    if s.capture_area is .Some(area) {
-                        v.text("capture-area", "CROP ${area.x},${area.y} · ${area.width}×${area.height}px · SOURCE ${area.source_width}×${area.source_height}", dim2)
-                    } else {
-                        v.text("capture-area", "CROP · FULL FRAME", dim2)
-                    }
-                    v.button_box("capture-start", "START SCREEN SHARE", .Fill, .Fixed(32.0), control_style(mut v), .Confirm)
-                    v.button_box("capture-stop", "STOP SCREEN SHARE", .Fill, .Fixed(32.0), control_style(mut v), .Cancel)
+                    data_controls(s, mut v)
                 }
             })
         })
@@ -225,14 +261,19 @@ fn draw(s: App, mut v: ui.View<Msg>) {
         ui.kit.drawer(mut v, "recorder-sheet", true, "VISUAL RECORDER", ui.tokens.Theme.Dark, ui.kit.DrawerSpec { edge: .Bottom, size: 300.0, dismiss_on_scrim: true, dismiss_on_escape: true }, .CloseSheet, |mut v| {
             let dim2 = dim_style(mut v)
             v.col("recorder-body", ui.Box { gap: 8.0 }, |mut v| {
-                v.text("recorder-status-2", "Browser capture is available through the bridge.", dim2)
+                v.text("recorder-status-2", s.status, dim2)
                 if s.capture_area is .Some(area) {
                     v.text("capture-area-2", "CROP ${area.x},${area.y} · ${area.width}×${area.height}px", dim2)
                 } else {
-                    v.text("capture-area-2", "CROP · FULL FRAME", dim2)
+                    v.text("capture-area-2", "Draw a crop around the winner banner.", dim2)
                 }
-                v.button_box("capture-start-2", "START SCREEN SHARE", .Fill, .Fixed(32.0), control_style(mut v), .Confirm)
-                v.button_box("capture-stop-2", "STOP SCREEN SHARE", .Fill, .Fixed(32.0), control_style(mut v), .Cancel)
+                if s.recorder_active {
+                    v.button_box("capture-area-select", "SELECT WINNER AREA", .Fill, .Fixed(32.0), control_style(mut v), .CaptureAreaSelect)
+                    v.button_box("capture-rotate", "ROTATE 90°", .Fill, .Fixed(32.0), control_style(mut v), .CaptureRotate)
+                    v.button_box("capture-stop-2", "STOP SCREEN SHARE", .Fill, .Fixed(32.0), control_style(mut v), .Cancel)
+                } else {
+                    v.button_box("capture-start-2", "WATCH WINNER", .Fill, .Fixed(32.0), control_style(mut v), .Confirm)
+                }
             })
         })
     }

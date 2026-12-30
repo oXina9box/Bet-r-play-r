@@ -186,6 +186,7 @@ pub struct PlayEntry {
     pub raw: Option<Raw> = .None
     pub o: Outcome = Outcome {}
     pub nb: bool = false
+    pub screen: Option<ScreenEntry> = .None
     pub wager: Option<Wager> = .None
     pub manual_amount: Option<f64> = .None
     pub score_hit: Option<bool> = .None

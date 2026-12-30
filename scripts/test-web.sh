@@ -3,15 +3,12 @@
 # own fresh temp data dir + server instance so persisted data cannot leak between
 # specs. Finishes with the Node-level web tests.
 set -euo pipefail
-cd "$(git rev-parse --show-toplevel)"
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 
-if [ ! -s web/surface.wasm ] || [ apps/web/src -nt web/surface.wasm ]; then
-  bash scripts/build-web.sh
-fi
-if [ ! -x target/betr-server ] || [ apps/server/src -nt target/betr-server ]; then
-  blood build betr.server --release -o target/betr-server
-fi
+bash scripts/build-web.sh
+blood build betr.server.main --release -o target/betr-server
+node tests/web/local-cutover.test.mjs
 
 PORT_BASE="${BETR_PORT:-47699}"
 run_spec() {

@@ -3,6 +3,7 @@ namespace betr.analysis
 @derive(Copy, Eq)
 pub enum Colour { A, B, Draw }
 
+@derive(Copy)
 pub struct BaselineResult {
     pub net_tenths: i64 = 0i64
     pub min_bankroll_tenths: i64 = 1000i64
