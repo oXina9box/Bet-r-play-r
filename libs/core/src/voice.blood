@@ -1,0 +1,125 @@
+namespace betr.core
+
+pub struct Speech {
+    pub cards: Vec<str> = []
+    pub dice: Vec<u8> = []
+    pub commands: Vec<str> = []
+}
+
+pub struct EntryParse {
+    pub keys: Vec<str> = []
+    pub error: Option<str> = .None
+}
+
+fn clean(text: str) -> str {
+    let out = ""
+    let lower = ["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p", "q", "r", "s", "t", "u", "v", "w", "x", "y", "z"]
+    for c in text.chars() {
+        if c >= 65u32 && c <= 90u32 { out.push(lower[(c - 65u32).to_u64()]) }
+        else if c >= 97u32 && c <= 122u32 { out.push(lower[(c - 97u32).to_u64()]) }
+        else if c >= 48u32 && c <= 57u32 { out.push(std.text.show(c - 48u32)) }
+        else { out.push(" ") }
+    }
+    let words = out.split(" ").filter(|word| !word.is_empty())
+    std.text.join(words, " ")
+}
+
+fn rank(word: str) -> Option<str> {
+    if word == "ace" || word == "aces" || word == "a" { return .Some("A") }
+    if word == "king" || word == "kings" || word == "k" { return .Some("K") }
+    if word == "queen" || word == "queens" || word == "q" { return .Some("Q") }
+    if word == "jack" || word == "jacks" || word == "j" { return .Some("J") }
+    if word == "ten" || word == "tens" || word == "10" { return .Some("10") }
+    if word == "nine" || word == "nines" || word == "9" { return .Some("9") }
+    if word == "eight" || word == "eights" || word == "ate" || word == "8" { return .Some("8") }
+    if word == "seven" || word == "sevens" || word == "7" { return .Some("7") }
+    if word == "six" || word == "sixes" || word == "6" { return .Some("6") }
+    if word == "five" || word == "fives" || word == "5" { return .Some("5") }
+    if word == "four" || word == "fours" || word == "4" { return .Some("4") }
+    if word == "three" || word == "threes" || word == "trey" || word == "3" { return .Some("3") }
+    if word == "two" || word == "twos" || word == "deuce" || word == "2" { return .Some("2") }
+    .None
+}
+
+fn suit(word: str) -> Option<str> {
+    if word == "heart" || word == "hearts" || word == "1" || word == "one" { return .Some("h") }
+    if word == "spade" || word == "spades" || word == "2" || word == "two" { return .Some("s") }
+    if word == "club" || word == "clubs" || word == "3" || word == "three" { return .Some("c") }
+    if word == "diamond" || word == "diamonds" || word == "4" || word == "four" { return .Some("d") }
+    .None
+}
+
+fn die(word: str) -> Option<u8> {
+    if word == "one" || word == "1" { return .Some(1u8) }
+    if word == "two" || word == "2" { return .Some(2u8) }
+    if word == "three" || word == "3" { return .Some(3u8) }
+    if word == "four" || word == "4" { return .Some(4u8) }
+    if word == "five" || word == "5" { return .Some(5u8) }
+    if word == "six" || word == "6" { return .Some(6u8) }
+    .None
+}
+
+fn command(words: Vec<str>, at: u64) -> Option<(str, u64)> {
+    let n = words.len()
+    let t = words[at]
+    if t == "undo" { return .Some(("undo", 1u64)) }
+    if t == "go" && at + 1u64 < n && words[at + 1u64] == "back" { return .Some(("undo", 2u64)) }
+    if t == "clear" || t == "cancel" { return .Some(("clear", 1u64)) }
+    if t == "new" && at + 1u64 < n && words[at + 1u64] == "session" { return .Some(("newSession", 2u64)) }
+    if (t == "player" || t == "p") && at + 1u64 < n && words[at + 1u64] == "won" { return .Some(("wa", 2u64)) }
+    if (t == "banker" || t == "b") && at + 1u64 < n && words[at + 1u64] == "won" { return .Some(("wb", 2u64)) }
+    if (t == "red" || t == "blue") && at + 1u64 < n && words[at + 1u64] == "won" { return .Some((if t == "red" { "wa" } else { "wb" }, 2u64)) }
+    if t == "tie" || t == "push" || t == "draw" { return .Some(("wt", 1u64)) }
+    if t == "p1" || t == "pa" { if at + 1u64 < n && words[at + 1u64] == "won" { return .Some(("wa", 2u64)) } }
+    if t == "p2" || t == "pb" { if at + 1u64 < n && words[at + 1u64] == "won" { return .Some(("wb", 2u64)) } }
+    if t == "player" && at + 2u64 < n && (words[at + 1u64] == "1" || words[at + 1u64] == "one" || words[at + 1u64] == "a") && words[at + 2u64] == "won" { return .Some(("wa", 3u64)) }
+    if t == "player" && at + 2u64 < n && (words[at + 1u64] == "2" || words[at + 1u64] == "two" || words[at + 1u64] == "b") && words[at + 2u64] == "won" { return .Some(("wb", 3u64)) }
+    .None
+}
+
+pub fn parse_speech(text: str, game: GameId) -> Speech {
+    let tokens = clean(text).split(" ").filter(|word| !word.is_empty())
+    let out = Speech {}
+    let i = 0u64
+    while i < tokens.len() {
+        if command(tokens, i) is .Some((name, consumed)) { out.commands.push(name); i += consumed; continue }
+        if game == .SicBo || game == .Kickoff {
+            if tokens[i] == "triple" && i + 1u64 < tokens.len() && die(tokens[i + 1u64]) is .Some(value) {
+                out.dice.push(value); out.dice.push(value); out.dice.push(value); i += 2u64; continue
+            }
+            if die(tokens[i]) is .Some(value) { out.dice.push(value); i += 1u64; continue }
+        } else {
+            if rank(tokens[i]) is .Some(r) {
+                let j = i + 1u64
+                if j < tokens.len() && tokens[j] == "of" { j += 1u64 }
+                if j < tokens.len() && suit(tokens[j]) is .Some(s) { out.cards.push("${r}${s}"); i = j + 1u64; continue }
+            }
+        }
+        i += 1u64
+    }
+    out
+}
+
+pub fn parse_entry(text: str, game: GameId) -> EntryParse {
+    let tokens = clean(text).split(" ").filter(|word| !word.is_empty())
+    let out = Vec.new<str>()
+    let i = 0u64
+    while i < tokens.len() {
+        let t = tokens[i]
+        if t == "player" && i + 1u64 < tokens.len() && (tokens[i + 1u64] == "a" || tokens[i + 1u64] == "b" || tokens[i + 1u64] == "1" || tokens[i + 1u64] == "2") { i += 2u64; continue }
+        if t == "player" || t == "banker" || t == "red" || t == "blue" { i += 1u64; continue }
+        if game == .SicBo || game == .Kickoff {
+            if die(t) is .Some(value) { out.push(std.text.show(value)); i += 1u64; continue }
+            return EntryParse { error: .Some("Say each die as a number from one to six.") }
+        }
+        let .Some(r) = rank(t) else { return EntryParse { error: .Some("Say each card rank followed by its suit.") } }
+        i += 1u64
+        if i < tokens.len() && tokens[i] == "of" { i += 1u64 }
+        if i >= tokens.len() { return EntryParse { error: .Some("Say each card rank followed by its suit.") } }
+        let .Some(s) = suit(tokens[i]) else { return EntryParse { error: .Some("Say each card rank followed by its suit.") } }
+        out.push("${r}${s}")
+        i += 1u64
+    }
+    if out.is_empty() { return EntryParse { error: .Some("No cards or dice heard. Hold Space and try again.") } }
+    EntryParse { keys: out }
+}

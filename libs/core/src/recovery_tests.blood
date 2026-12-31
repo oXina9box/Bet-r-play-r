@@ -1,0 +1,26 @@
+namespace betr.core
+
+test "recovery prompt and deadline use absolute three and fifteen second windows" {
+    let first = begin_recovery(new_recovery(), "round-1", 1000u64)
+    assert first.current.state == .Reading && first.current.prompt_at == 4000u64 && first.current.deadline == 19000u64
+    let early = advance_recovery(first.clone(), 3999u64)
+    assert early.tracker.current.state == .Reading && !early.prompted
+    let manual = advance_recovery(early.tracker, 4000u64)
+    assert manual.tracker.current.state == .Manual && manual.prompted
+    let ended = advance_recovery(manual.tracker, 19000u64)
+    assert ended.tracker.current.state == .Ended && ended.expired
+    assert begin_recovery(ended.tracker, "round-2", 20000u64).current.state == .Ended
+}
+
+test "resolved ids suppress duplicates and snapshots restore absolute timing" {
+    let tracker = begin_recovery(new_recovery(), "r", 100u64)
+    let saved = tracker.current.clone()
+    let resolved = resolve_recovery(tracker, 200u64)
+    assert resolved.current.state == .Resolved && resolved.resolved_ids.len() == 1u64
+    assert begin_recovery(resolved.clone(), "r", 500u64).current.state == .Resolved
+    let restored = restore_recovery(new_recovery(), saved, 5000u64)
+    assert restored.tracker.current.state == .Manual
+    assert restored.tracker.current.deadline == 18100u64
+    let overdue = restore_recovery(new_recovery(), restored.tracker.current, 18100u64)
+    assert overdue.tracker.current.state == .Ended && overdue.expired
+}

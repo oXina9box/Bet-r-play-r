@@ -1,0 +1,225 @@
+namespace betr.core
+
+@derive(Copy)
+pub struct VisionResult {
+    pub side: Option<Side> = .None
+    pub total: Option<u8> = .None
+    pub triple: bool = false
+}
+
+pub struct ParsedHistory { pub total: u8, pub dice: Vec<u8> }
+pub struct Money { pub amount: f64, pub currency: str }
+pub struct Image { pub width: u64, pub height: u64, pub data: Vec<u8> }
+@derive(Copy)
+pub struct DieRead { pub value: u8, pub confidence: u8 }
+
+fn upper_ascii(text: str) -> str {
+    let out = ""
+    let letters = ["A", "B", "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M", "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"]
+    for c in text.trim().chars() {
+        if c >= 65u32 && c <= 90u32 { out.push(letters[(c - 65u32).to_u64()]) }
+        else if c >= 97u32 && c <= 122u32 { out.push(letters[(c - 97u32).to_u64()]) }
+        else if c >= 48u32 && c <= 57u32 { out.push(std.text.show(c - 48u32)) }
+        else if c == 9u32 || c == 10u32 || c == 13u32 || c == 32u32 { out.push(" ") }
+        else if c == 36u32 { out.push("$") }
+        else if c == 44u32 { out.push(",") }
+        else if c == 46u32 { out.push(".") }
+        else { out.push(" ") }
+    }
+    let value = out.trim()
+    while value.contains("  ") { value = value.replace("  ", " ") }
+    value
+}
+
+fn number(text: str) -> Option<u64> {
+    if text.is_empty() { return .None }
+    for c in text.chars() { if c < 48u32 || c > 57u32 { return .None } }
+    let parsed = std.num.parse_u64(text) catch { std.Malformed { .. } => return .None, std.Overflow { .. } => return .None }
+    .Some(parsed)
+}
+
+pub fn parse_result(game: GameId, text: str) -> Option<VisionResult> {
+    let normalized = upper_ascii(text)
+    let value = if normalized.ends_with(" WINS") { normalized[0u64..normalized.len() - 5u64].clone() } else if normalized.ends_with(" WIN") { normalized[0u64..normalized.len() - 4u64].clone() } else { normalized }
+    if game == .TeenPatti {
+        if value == "TIE" { return .Some(VisionResult { triple: false }) }
+        if value == "PLAYER A" || value == "PLAYERA" { return .Some(VisionResult { side: .Some(.A) }) }
+        if value == "PLAYER B" || value == "PLAYERB" { return .Some(VisionResult { side: .Some(.B) }) }
+        return .None
+    }
+    if game == .Baccarat {
+        if value == "TIE" { return .Some(VisionResult {}) }
+        if value == "PLAYER" { return .Some(VisionResult { side: .Some(.A) }) }
+        if value == "BANKER" { return .Some(VisionResult { side: .Some(.B) }) }
+        return .None
+    }
+    if game == .Kickoff {
+        if value == "DRAW" || value == "TIE" { return .Some(VisionResult {}) }
+        if value == "RED" { return .Some(VisionResult { side: .Some(.A) }) }
+        if value == "BLUE" { return .Some(VisionResult { side: .Some(.B) }) }
+        return .None
+    }
+    let scan = 0u64
+    while scan < value.len() && value.byte(scan) >= 65u8 && value.byte(scan) <= 90u8 { scan += 1u64 }
+    let split = value.split(" ")
+    if split.len() == 1u64 && scan > 0u64 && scan < value.len() && number(value[scan..]) is .Some(_) {
+        return parse_result(game, "${value[0u64..scan]} ${value[scan..]}")
+    }
+    if split.is_empty() || split.len() > 3u64 { return .None }
+    let kind = split[0]
+    if split.len() == 2u64 && number(kind) is .Some(_) && (split[1] == "BIG" || split[1] == "SMALL" || split[1] == "TRIPLE") {
+        return parse_result(game, "${split[1]} ${kind}")
+    }
+    let any_triple = kind == "ANYTRIPLE" || (split.len() >= 2u64 && kind == "ANY" && split[1] == "TRIPLE")
+    let any_bare = any_triple && (kind == "ANYTRIPLE" || split.len() == 2u64)
+    let triple = kind == "TRIPLE" || any_triple
+    if (kind != "BIG" && kind != "SMALL" && !triple) || (split.len() == 3u64 && !any_triple) { return .None }
+    let total: Option<u64> = if split.len() == 2u64 && kind != "ANY" { number(split[1]) } else if split.len() == 3u64 { number(split[2]) } else { .None }
+    if split.len() > 1u64 && !any_bare && total is .None { return .None }
+    if triple {
+        if total is .Some(n) && (n < 3u64 || n > 18u64 || n % 3u64 != 0u64) { return .None }
+        let out_total: Option<u8> = if total is .Some(n) { .Some(n.to_u8()) } else { .None }
+        return .Some(VisionResult { total: out_total, triple: true })
+    }
+    let .Some(n) = total else { return .None }
+    if kind == "BIG" && (n < 11u64 || n > 17u64) { return .None }
+    if kind == "SMALL" && (n < 4u64 || n > 10u64) { return .None }
+    .Some(VisionResult { side: .Some(if kind == "BIG" { .A } else { .B }), total: .Some(n.to_u8()) })
+}
+
+pub fn parse_round(text: str) -> Option<str> {
+    let ids = Vec.new<str>()
+    let bytes = text
+    let i = 0u64
+    while i < bytes.len() {
+        if bytes.byte(i) >= 48u8 && bytes.byte(i) <= 57u8 {
+            let start = i
+            while i < bytes.len() && bytes.byte(i) >= 48u8 && bytes.byte(i) <= 57u8 { i += 1u64 }
+            if i - start >= 8u64 { ids.push(text[start..i].clone()) }
+        } else { i += 1u64 }
+    }
+    if ids.len() != 1u64 { return .None }
+    let id = ids[0].clone()
+    if id.len() > 14u64 { return .None }
+    let j = 0u64
+    while j + 8u64 <= text.len() {
+        if text.byte(j) >= 48u8 && text.byte(j) <= 50u8 && text.byte(j + 1u64) >= 48u8 && text.byte(j + 1u64) <= 57u8 && text.byte(j + 2u64) == 58u8 && text.byte(j + 3u64) >= 48u8 && text.byte(j + 3u64) <= 53u8 && text.byte(j + 4u64) >= 48u8 && text.byte(j + 4u64) <= 57u8 && text.byte(j + 5u64) == 58u8 && text.byte(j + 6u64) >= 48u8 && text.byte(j + 6u64) <= 53u8 && text.byte(j + 7u64) >= 48u8 && text.byte(j + 7u64) <= 57u8 {
+            let k = j + 8u64
+            while k < text.len() && (text.byte(k) == 32u8 || text.byte(k) == 46u8 || text.byte(k) == 124u8 || text.byte(k) == 45u8) { k += 1u64 }
+            if k + 1u64 < text.len() && text.byte(k) == 194u8 && text.byte(k + 1u64) == 183u8 { k += 2u64 }
+            while k < text.len() && text.byte(k) == 32u8 { k += 1u64 }
+            if k < text.len() && text.byte(k) >= 48u8 && text.byte(k) <= 57u8 {
+                let start = k
+                while k < text.len() && text.byte(k) >= 48u8 && text.byte(k) <= 57u8 { k += 1u64 }
+                if text[start..k] == id { return .Some(id) }
+            }
+        }
+        j += 1u64
+    }
+    .None
+}
+
+pub fn parse_sicbo_history(text: str) -> Option<ParsedHistory> {
+    let cleaned = text.trim().replace("\t", " ").replace("\n", " ").replace("\r", " ")
+    while cleaned.contains("  ") { cleaned = cleaned.replace("  ", " ") }
+    let words = cleaned.split(" ").filter(|x| !x.is_empty())
+    if words.len() != 4u64 { return .None }
+    let Some(total) = number(words[0]) else { return .None }
+    if total < 3u64 || total > 18u64 { return .None }
+    let dice = Vec.with_capacity<u8>(3u64)
+    let sum = 0u64
+    for word in words.slice(1u64, 4u64) {
+        let Some(n) = number(word) else { return .None }
+        if n < 1u64 || n > 6u64 { return .None }
+        sum += n
+        dice.push(n.to_u8())
+    }
+    if sum != total { return .None }
+    .Some(ParsedHistory { total: total.to_u8(), dice })
+}
+
+pub fn parse_money(text: str) -> Option<Money> {
+    let value = upper_ascii(text)
+    let currency = if value.starts_with("GC ") { "GC" } else if value.starts_with("SC ") { "SC" } else if value.starts_with("$ ") || value.starts_with("$") { "USD" } else { return .None }
+    let amount_text = if value.starts_with("GC ") || value.starts_with("SC ") { value[3u64..].clone() } else if value.starts_with("$ ") { value[2u64..].clone() } else { value[1u64..].clone() }
+    if amount_text.is_empty() { return .None }
+    let digits = amount_text.replace(",", "")
+    let dots = 0u8
+    let decimals = 0u8
+    for c in amount_text.chars() {
+        if c == 46u32 { dots += 1u8 }
+        else if c == 44u32 {} else if c >= 48u32 && c <= 57u32 { if dots > 0u8 { decimals += 1u8 } }
+        else { return .None }
+    }
+    if dots > 1u8 || decimals > 2u8 || (dots == 1u8 && decimals == 0u8) { return .None }
+    let integer_digits = amount_text.split(".")[0].replace(",", "")
+    if integer_digits.is_empty() { return .None }
+    let groups_ok = true
+    if amount_text.contains(",") {
+        let integer = amount_text.split(".")[0]
+        let parts = integer.split(",")
+        if parts.len() < 2u64 || parts[0].is_empty() || parts[0].len() > 3u64 { groups_ok = false }
+        for index in 1u64..parts.len() { if parts[index].len() != 3u64 { groups_ok = false } }
+    }
+    if !groups_ok { return .None }
+    let amount = std.num.parse_f64(digits) catch { std.Malformed { .. } => return .None }
+    if amount < 0.0 || amount * 100.0 > 9007199254740991.0 { return .None }
+    .Some(Money { amount, currency })
+}
+
+pub fn valid_image(image: Image) -> bool {
+    image.width >= 6u64 && image.height >= 6u64 && image.width <= 2048u64 && image.height <= 2048u64 && image.data.len() == image.width * image.height * 4u64
+}
+
+pub fn read_die(image: Image) -> Option<DieRead> {
+    if !valid_image(image) { return .None }
+    let count = 0u8
+    let min_x = image.width
+    let max_x = 0u64
+    let min_y = image.height
+    let max_y = 0u64
+    let sx = 0u64
+    let sy = 0u64
+    let bright = Vec.new<bool>()
+    let i = 0u64
+    while i < image.data.len() {
+        let r = image.data[i].to_u64()
+        let g = image.data[i + 1u64].to_u64()
+        let b = image.data[i + 2u64].to_u64()
+        bright.push(r >= 175u64 && g >= 175u64 && b >= 175u64 && (if r > g { r - g } else { g - r }) < 80u64 && (if r > b { r - b } else { b - r }) < 80u64 && image.data[i + 3u64] >= 128u8)
+        i += 4u64
+    }
+    let visited = Vec.filled<bool>(bright.len(), false)
+    for pos in 0..bright.len() {
+        if !bright[pos] || visited[pos] { continue }
+        let stack = Vec.new<u64>()
+        stack.push(pos)
+        visited[pos] = true
+        let area = 0u64
+        let x0 = image.width
+        let x1 = 0u64
+        let y0 = image.height
+        let y1 = 0u64
+        while !stack.is_empty() {
+            let p = stack.pop() catch { std.NotFound { .. } => 0u64 }
+            let x = p % image.width
+            let y = p / image.width
+            area += 1u64
+            if x < x0 { x0 = x }; if x > x1 { x1 = x }; if y < y0 { y0 = y }; if y > y1 { y1 = y }
+            let neighbors = [if x > 0u64 { p - 1u64 } else { std.u64.MAX }, if x + 1u64 < image.width { p + 1u64 } else { std.u64.MAX }, if y > 0u64 { p - image.width } else { std.u64.MAX }, if y + 1u64 < image.height { p + image.width } else { std.u64.MAX }]
+            for n in neighbors { if n != std.u64.MAX && bright[n] && !visited[n] { visited[n] = true; stack.push(n) } }
+        }
+        if area >= 3u64 {
+            count += 1u8
+            min_x = if x0 < min_x { x0 } else { min_x }; max_x = if x1 > max_x { x1 } else { max_x }
+            min_y = if y0 < min_y { y0 } else { min_y }; max_y = if y1 > max_y { y1 } else { max_y }
+            sx += (x0 + x1) / 2u64; sy += (y0 + y1) / 2u64
+        }
+    }
+    if count < 1u8 || count > 6u8 { return .None }
+    if min_x == 0u64 || min_y == 0u64 || max_x + 1u64 >= image.width || max_y + 1u64 >= image.height { return .None }
+    let dx = (sx / count.to_u64()).to_f64() - image.width.to_f64() / 2.0
+    let dy = (sy / count.to_u64()).to_f64() - image.height.to_f64() / 2.0
+    if (dx / image.width.to_f64()).pow(2.0) + (dy / image.height.to_f64()).pow(2.0) > 0.0484 { return .None }
+    .Some(DieRead { value: count, confidence: 80u8 })
+}

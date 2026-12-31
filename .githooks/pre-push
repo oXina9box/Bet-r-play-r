@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+set -euo pipefail
+while read -r localref sha remote old; do
+  case "$remote" in
+    refs/heads/dev|refs/heads/staging|refs/heads/production|refs/heads/main) echo 'Use a PR' >&2; exit 1;;
+  esac
+  if [[ ! "$sha" =~ ^0+$ && ! "$old" =~ ^0+$ ]]; then
+    git merge-base --is-ancestor "$old" "$sha" || exit 1
+  fi
+done

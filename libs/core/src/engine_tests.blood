@@ -1,0 +1,52 @@
+namespace betr.core
+
+fn plays(sides: [Option<Side>], cfg: Config) -> Vec<PlayEntry> {
+    let out = Vec.with_capacity<PlayEntry>(sides.len())
+    for i in 0..sides.len() {
+        out.push(PlayEntry { t: i.to_f64(), s: "s1", cfg: cfg, side: sides[i] })
+    }
+    out
+}
+
+test "group five opens bet plan and records factor" {
+    let cfg = Config { n: 5u8, prog: .Double, unit: 1.0, payout: 1.0 }
+    let entries = plays([.Some(.A), .Some(.B), .Some(.A), .Some(.B), .Some(.A), .Some(.B)], cfg)
+    let result = run(entries, cfg)
+    assert result.rows.len() == 6u64
+    assert result.rows[5].role == .Factor
+    assert result.next.phase == .Bet
+    assert result.next.plan.len() == 4u64
+    assert result.next.mults[0] == 1.0
+    assert result.next.mults[1] == 2.0
+    assert result.next.mults[2] == 4.0
+    assert result.next.mults[3] == 8.0
+}
+
+test "draw push keeps active bet step" {
+    let cfg = Config { n: 5u8, prog: .Double }
+    let entries = plays([.Some(.A), .Some(.B), .Some(.A), .Some(.B), .Some(.A), .Some(.B), .None], cfg)
+    let result = run(entries, cfg)
+    let draw = result.rows[6]
+    assert draw.role == .Tie
+    assert draw.result is .Some(.Push)
+    assert draw.pnl == 0.0
+    assert result.next.step == 0u8
+}
+
+test "fibonacci disables recovery in set snapshot" {
+    let cfg = Config { n: 5u8, prog: .Fib, recovery: 4u8 }
+    let entries = plays([.Some(.A), .Some(.B), .Some(.A), .Some(.B), .Some(.A), .Some(.B)], cfg)
+    let result = run(entries, cfg)
+    assert result.next.phase == .Bet
+    assert result.next.rec_mult == 1.0
+    assert result.next.mults[0] == 1.0
+}
+
+test "statistics count entries and ties" {
+    let cfg = Config { n: 5u8 }
+    let result = run(plays([.Some(.A), .None, .Some(.B)], cfg), cfg)
+    let summary = stats(result.rows, 6u64)
+    assert summary.entries == 3u64
+    assert summary.a == 1u64 && summary.b == 1u64
+    assert summary.ties == 1u64
+}

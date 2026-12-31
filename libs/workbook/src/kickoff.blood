@@ -1,0 +1,157 @@
+namespace betr.workbook
+
+/// One normalized historical Kickoff outcome used by the workbook template.
+@derive(std.Json)
+pub struct KickoffRound {
+    pub key: str
+    pub timestamp: u64
+    pub session: str
+    pub outcome: str
+    pub loss_all: bool
+    pub raw: str
+    pub round_id: u64
+    pub site: str
+    pub source_index: u64
+}
+
+/// Replace history in the verified V4 template while retaining its formulas, styling, and inputs.
+/// The exact legacy formula grid in this template has a fixed 223-round capacity.
+pub fn create_kickoff_workbook(template: [u8], rounds: Vec<KickoffRound>, source: str) -> Vec<u8> fails { zip.Error, xml.Error, std.Overflow, std.Malformed } {
+    let workbook = read(template)?
+    if workbook.sheets.len() != 3u64 || workbook.sheets[0].name != "Results" || workbook.sheets[1].name != "Test Options" || workbook.sheets[2].name != "Test Results" { fail zip.Error.Malformed }
+    let options = Workbook.read_cells(workbook, "Test Options")?
+    let results = Workbook.read_cells(workbook, "Test Results")?
+    if options.len() < 38u64 || options[0].len() <= 25u64 || options[37].len() < 2u64 || results.len() <= 6u64 { fail zip.Error.Malformed }
+    let marker = match options[0][25].value {
+        CellValue.String { value } => value
+        _ => fail zip.Error.Malformed
+    }
+    if marker != "BET_R_KICKOFF_GROUPS_V4" { fail zip.Error.Malformed }
+    match options[37][1].value { CellValue.Formula { .. } => {}, _ => fail zip.Error.Malformed }
+    match results[6][0].value { CellValue.Formula { .. } => {}, _ => fail zip.Error.Malformed }
+    let capacity = results.len() - 6u64
+    if rounds.len() > capacity { fail zip.Error.Malformed }
+    let input_cells = [(4u64, 1u64), (5u64, 1u64), (6u64, 1u64), (7u64, 1u64), (11u64, 1u64), (11u64, 2u64), (12u64, 1u64), (12u64, 2u64)]
+    for input in input_cells {
+        if options[input.0].get_view(input.1) is .Some(cell) {
+            if cell.style_id.is_none() { fail zip.Error.Malformed }
+            match cell.value { CellValue.Blank => {}, _ => fail zip.Error.Malformed }
+        } else { fail zip.Error.Malformed }
+    }
+    for row in [22u64, 23u64, 24u64, 25u64, 30u64, 31u64, 32u64, 33u64] {
+        for col in 1u64..4u64 {
+            if options[row].get_view(col) is .Some(cell) {
+                if cell.style_id.is_none() { fail zip.Error.Malformed }
+                match cell.value { CellValue.Blank => {}, _ => fail zip.Error.Malformed }
+            } else { fail zip.Error.Malformed }
+        }
+    }
+    let styles_bytes = Workbook.part(workbook, "xl/styles.xml")?
+    let styles_xml = std.text.from_utf8(styles_bytes)?
+    if !styles_xml.contains("<protection locked=\"0\"") { fail zip.Error.Malformed }
+    let rows: Vec<Vec<CellValue>> = Vec.new()
+    rows.push([
+        CellValue.String { value: "Round key" },
+        CellValue.String { value: "Timestamp" },
+        CellValue.String { value: "Session" },
+        CellValue.String { value: "Outcome" },
+        CellValue.String { value: "Loss all" },
+        CellValue.String { value: "Raw details" },
+        CellValue.String { value: "Round ID" },
+        CellValue.String { value: "Site" },
+        CellValue.String { value: "Source index" },
+    ])
+    for round in rounds {
+        if round.outcome != "A" && round.outcome != "B" && round.outcome != "D" { fail zip.Error.Malformed }
+        rows.push([
+            CellValue.String { value: round.key.clone() },
+            CellValue.Number { value: round.timestamp.to_f64() },
+            CellValue.String { value: round.session.clone() },
+            CellValue.String { value: round.outcome.clone() },
+            CellValue.Bool { value: round.loss_all },
+            CellValue.String { value: round.raw.clone() },
+            CellValue.Number { value: round.round_id.to_f64() },
+            CellValue.String { value: round.site.clone() },
+            CellValue.Number { value: round.source_index.to_f64() },
+        ])
+    }
+    Workbook.replace_rows(mut workbook, "Results", rows)?
+    let mut_options = Workbook.read_cells(workbook, "Test Options")?
+    mut_options[1][25].value = CellValue.String { value: source.clone() }
+    for r in 0u64..mut_options.len() {
+        for c in 0u64..mut_options[r].len() {
+            if mut_options[r][c].value is .Formula { expression, .. } {
+                mut_options[r][c].value = CellValue.Formula { expression: expression.clone(), result: .None }
+            }
+        }
+    }
+    Workbook.replace_cells(mut workbook, "Test Options", mut_options)?
+    let mut_results = Workbook.read_cells(workbook, "Test Results")?
+    let last_row = 6u64 + rounds.len()
+    for r in 0u64..mut_results.len() {
+        for c in 0u64..mut_results[r].len() {
+            if r >= last_row {
+                mut_results[r][c].value = CellValue.Blank
+            } else if mut_results[r][c].value is .Formula { expression, .. } {
+                mut_results[r][c].value = CellValue.Formula { expression: expression.clone(), result: .None }
+            }
+        }
+    }
+    Workbook.replace_cells(mut workbook, "Test Results", mut_results)?
+    workbook.write()
+}
+/// The workbook's position-level action after a winning color wager.
+@derive(Eq, Copy, Show)
+pub enum KickoffWinAction { EndGroup, ContinueGroup }
+
+@derive(Eq, Copy, Show)
+pub enum KickoffColorResult { Win, Loss }
+
+@derive(Eq, Copy, Show)
+pub enum KickoffGroupEnd { Win, Bust, Skipped }
+
+/// One player's progression state. Amounts are integer cents.
+@derive(Copy)
+pub struct KickoffProgress {
+    pub group: u64 = 1u64
+    pub position: u64 = 1u64
+    pub amount: u64 = 0u64
+    pub wait: u64 = 0u64
+    pub in_group: bool = false
+}
+
+/// Transition after an eligible player's settled color wager. A Draw is a color loss;
+/// the caller supplies `won = false` for both players on a Draw. `next_amount = None`
+/// repeats the current wager, while `Some(0)` explicitly turns it off.
+priv fn kickoff_advance(state: KickoffProgress, group_size: u64, eligible: bool, won: bool, next_amount: Option<u64>, win_action: KickoffWinAction, wait_win: u64, wait_bust: u64) -> (KickoffProgress, Option<KickoffColorResult>, Option<KickoffGroupEnd>) {
+    let next = state
+    if !eligible {
+        if next.wait > 0u64 { next.wait -= 1u64 }
+        return (next, .None, .None)
+    }
+    let final_position = state.position == group_size - 1u64
+    let result: Option<KickoffColorResult> = .None
+    let end: Option<KickoffGroupEnd> = .None
+    if state.amount > 0u64 {
+        result = .Some(if won { .Win } else { .Loss })
+        next.amount = next_amount ?? state.amount
+        if won {
+            if final_position || win_action == .EndGroup { end = .Some(.Win) }
+            next.wait = wait_win
+        } else if final_position {
+            end = .Some(.Bust)
+            next.wait = wait_bust
+        }
+    } else if final_position {
+        end = .Some(.Skipped)
+    }
+    if end.is_some() {
+        next.position = 1u64
+        next.group += 1u64
+        next.in_group = false
+    } else {
+        next.position += 1u64
+        next.in_group = true
+    }
+    (next, result, end)
+}

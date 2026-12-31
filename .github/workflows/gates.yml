@@ -1,0 +1,79 @@
+name: Product
+on:
+  pull_request:
+  push:
+    branches: [dev, staging, production]
+permissions:
+  contents: read
+jobs:
+  quality-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install lld (wasm-ld)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld
+      - name: Install Blood 0.0.24
+        run: |
+          tmp="$(mktemp)"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/f76d02f3f5ce955b3d0a3065fe2090263e2f6af7/tools/install/install.sh -o "$tmp"
+          sh "$tmp" --version 0.0.24
+          rm -f "$tmp"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" pkg fetch
+      - run: bash scripts/gates.sh
+      - run: bash tests/launcher.test.sh
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install lld and LibreOffice Calc
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lld libreoffice-calc
+      - name: Install Blood 0.0.24
+        run: |
+          tmp="$(mktemp)"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/f76d02f3f5ce955b3d0a3065fe2090263e2f6af7/tools/install/install.sh -o "$tmp"
+          sh "$tmp" --version 0.0.24
+          rm -f "$tmp"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" pkg fetch
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright dependencies
+        run: |
+          npm ci --prefix tests/web
+          npx --prefix tests/web playwright install --with-deps chromium
+      - run: bash scripts/test-web.sh
+
+  workbook:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Blood 0.0.24
+        run: |
+          tmp="$(mktemp)"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/f76d02f3f5ce955b3d0a3065fe2090263e2f6af7/tools/install/install.sh -o "$tmp"
+          sh "$tmp" --version 0.0.24
+          rm -f "$tmp"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          "$HOME/.blood/bin/blood" pkg fetch
+      - name: Install LibreOffice Calc + UNO
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libreoffice-calc python3-uno
+      - run: bash scripts/verify-workbook.sh

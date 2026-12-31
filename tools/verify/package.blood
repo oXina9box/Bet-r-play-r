@@ -1,0 +1,9 @@
+Package {
+    name: "betr.verify"
+    src: "src"
+    caps: [.Fs, .Process, .Env]
+    deps: [
+        Dep { name: "betr.core" }
+        Dep { name: "betr.workbook", caps: [.Fs, .Process, .Env] }
+    ]
+}

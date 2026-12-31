@@ -1,0 +1,83 @@
+namespace betr.analysis
+
+test "Kickoff baseline canonical continuous and session totals" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("tests/fixtures/workbooks/The_Kickoff_Tests.xlsx")?
+        let wb = betr.workbook.read(bytes.view_of())?
+        let table = betr.workbook.Workbook.read_rows(wb, "Results")?
+        let rows = Vec.new<Colour>()
+        let sessions = Vec.new<Vec<Colour>>()
+        let indices = Map.new<str, u64>()
+        for i in 1u64..table.len() {
+            let row = table[i]
+            if row.len() < 4u64 { continue }
+            let session_id = match row[2] { .String { value } => value, _ => continue }
+            let outcome = match row[3] { .String { value } => value, _ => continue }
+            let colour = if outcome == "D" { Colour.Draw } else if outcome == "A" { Colour.A } else { Colour.B }
+            let index = match indices.lookup(session_id) {
+                .Some(idx) => idx
+                .None => {
+                    if sessions.len() == 7u64 { continue }
+                    let idx = sessions.len()
+                    indices.insert(session_id.clone(), idx)
+                    sessions.push(Vec.new<Colour>())
+                    idx
+                }
+            }
+            rows.push(colour)
+            sessions[index].push(colour)
+        }
+        assert rows.len() == 223u64
+        let counts = [0u64, 0u64, 0u64]
+        for row in rows.slice(0u64, 223u64) {
+            if row == .A { counts[0] += 1u64 }
+            else if row == .B { counts[1] += 1u64 }
+            else { counts[2] += 1u64 }
+        }
+        assert counts[0] == 84u64 && counts[1] == 93u64 && counts[2] == 46u64
+        let first_set = kickoff_baseline(rows.slice(0u64, 9u64), 0u64)
+        assert first_set.wins == 1u64 && first_set.net_tenths == 13i64
+        let canonical = rows.slice(0u64, 223u64)
+        let net = 0i64
+        for start in 0u64..5u64 { net += kickoff_baseline(canonical.view_of(), start).net_tenths }
+        assert net == -512i64
+        let separate = 0i64
+        for session in sessions {
+            for start in 0u64..5u64 { separate += kickoff_baseline(session.view_of(), start).net_tenths }
+        }
+        assert separate == 2849i64
+    }
+}
+
+test "Kickoff first bet follows factor against base continuation" {
+    let rows = [Colour.A, Colour.A, Colour.A, Colour.A, Colour.A, Colour.A, Colour.B, Colour.A]
+    let result = kickoff_baseline(rows, 0u64)
+    assert result.wins == 1u64 && result.net_tenths == 13i64
+}
+
+test "Kickoff drop-add updates base after a one-step win" {
+    let rows = [Colour.A, Colour.A, Colour.A, Colour.A, Colour.A, Colour.A, Colour.B, Colour.A, Colour.A, Colour.B]
+    let result = kickoff_baseline(rows, 0u64)
+    assert result.wins == 2u64 && result.net_tenths == 26i64
+}
+
+test "Kickoff draw loses a stake but does not enter factor colours" {
+    let rows = [Colour.A, Colour.B, Colour.A, Colour.B, Colour.A, Colour.B, Colour.A, Colour.Draw, Colour.B]
+    let result = kickoff_baseline(rows, 0u64)
+    assert result.wagered == 3u64 && result.wins == 1u64 && result.net_tenths == 16i64
+}
+test "Kickoff ledger preserves collection, factor, bet and drop-add rows" {
+    let rows = [Colour.A, Colour.A, Colour.A, Colour.A, Colour.A, Colour.A, Colour.B, Colour.A]
+    let report = kickoff_ledger(rows)
+    assert report.contains("| 1 | `` | `-` | - | **A** | 0.00 | **100.00** | Base collect 1/6 |")
+    assert report.contains("| 7 | `A A A A A A` | `F: B` | - | **B** | 0.00 | **100.00** | Set 1 Factor roll |")
+    assert report.contains("| 8 | `A A A A A A` | `B A` | A (1u) | **A** | +1.30 | **101.30** | Set 1 Step 1 WIN |")
+    assert report.contains("New Base after drop-add (2 shifted): `A A A A B A`")
+}
+
+test "Kickoff ledger includes Draw loss and wrap completion" {
+    let rows = [Colour.A, Colour.A, Colour.A, Colour.A, Colour.A, Colour.A, Colour.B, Colour.Draw, Colour.B]
+    let report = kickoff_ledger(rows)
+    assert report.contains("| 8 | `A A A A A A` | `B` | A (1u) | **D** | -1.00 | **99.00** | Set 1 Step 1 LOSS |")
+    assert report.contains("| 10 | `A A A A A A` | `B B A` | A (4u) | **A** | +5.20 | **102.20** | Set 1 Step 3 WIN (Wrap) |")
+}

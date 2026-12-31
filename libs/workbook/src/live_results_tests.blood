@@ -1,0 +1,99 @@
+namespace betr.workbook
+
+fn live_entry(game: betr.core.GameId, t: f64, raw: betr.core.Raw, round: Option<str>, score_hit: Option<bool>) -> betr.core.Entry {
+    betr.core.Entry {
+        t: t
+        s: "session_1"
+        raw: raw.clone()
+        cfg: betr.core.default_config(game)
+        nb: .None
+        screen: if round is .Some(id) { .Some(betr.core.ScreenEntry { round: id.clone(), captured_at: t, confidence: 90.0, result: "Recorded result" }) } else { .None }
+        wager: .None
+        score_hit: score_hit
+        manual_amount: .None
+    }
+}
+
+fn dice(values: [u8]) -> Vec<u8> {
+    let out = Vec.new<u8>()
+    for i in 0..values.len() { out.push(values[i]) }
+    out
+}
+
+test "same timestamp dedupes, keeps screen round, and sorts chronologically" {
+    let rows = Vec.new<betr.core.Entry>()
+    rows.push(live_entry(.SicBo, 1700000000002.0, .Dice(dice([6u8, 6u8, 6u8])), .Some("12345678"), .None))
+    rows.push(live_entry(.SicBo, 1700000000001.0, .Dice(dice([1u8, 1u8, 1u8])), .None, .None))
+    rows.push(live_entry(.SicBo, 1700000000002.0, .Dice(dice([6u8, 6u8, 6u8])), .None, .None))
+    let merged = merge(.SicBo, mut rows)?
+    assert merged.len() == 2u64
+    assert merged[0].t == 1700000000001.0
+    assert merged[1].t == 1700000000002.0
+    assert merged[1].round == .Some("12345678")
+}
+
+test "same timestamp with different outcome or score-hit conflicts" {
+    let dice_rows = Vec.new<betr.core.Entry>()
+    dice_rows.push(live_entry(.SicBo, 1700000000001.0, .Dice(dice([1u8, 2u8, 3u8])), .None, .None))
+    dice_rows.push(live_entry(.SicBo, 1700000000001.0, .Dice(dice([1u8, 2u8, 4u8])), .None, .None))
+    let dice_error = try { merge(.SicBo, mut dice_rows)?; false } catch {
+        LiveResultsError.Conflict => true
+        LiveResultsError.Invalid => false
+        LiveResultsError.InvalidWorkbook => false
+        LiveResultsError.Io => false
+        LiveResultsError.Ods => false
+    }
+    assert dice_error
+    let hit_rows = Vec.new<betr.core.Entry>()
+    hit_rows.push(live_entry(.Kickoff, 1700000000001.0, .Dice(dice([5u8, 3u8])), .None, .Some(false)))
+    hit_rows.push(live_entry(.Kickoff, 1700000000001.0, .Dice(dice([5u8, 3u8])), .None, .Some(true)))
+    let hit_error = try { merge(.Kickoff, mut hit_rows)?; false } catch {
+        LiveResultsError.Conflict => true
+        LiveResultsError.Invalid => false
+        LiveResultsError.InvalidWorkbook => false
+        LiveResultsError.Io => false
+        LiveResultsError.Ods => false
+    }
+    assert hit_error
+}
+
+test "per-game headers and result row formats match live-results contract" {
+    let sicbo_headers = headers(.SicBo)?
+    assert sicbo_headers.len() == 12u64
+    assert sicbo_headers[8] == "Total Sum"
+    assert sicbo_headers[11] == "Round ID"
+    let kickoff_headers = headers(.Kickoff)?
+    assert kickoff_headers.len() == 10u64
+    assert kickoff_headers[8] == "Score Hit"
+    let teen_headers = headers(.TeenPatti)?
+    assert teen_headers.len() == 8u64
+    assert teen_headers[6] == "Cards / Details"
+    let sicbo = normalize(.SicBo, live_entry(.SicBo, 1700000000001.0, .Dice(dice([1u8, 1u8, 1u8])), .Some("12345678"), .None))?
+    let row = mapped_row(.SicBo, sicbo, 1u64)?
+    assert row.len() == 12u64
+    assert text_is(row[1], "2023-11-14")
+    assert text_is(row[2], "22:13:20")
+    assert number_is(row[8], 3.0)
+    assert text_is(row[9], "SMALL")
+    assert text_is(row[10], "Yes")
+    let kickoff = normalize(.Kickoff, live_entry(.Kickoff, 1700000000003.0, .Dice(dice([5u8, 3u8])), .None, .Some(true)))?
+    let kickoff_row = mapped_row(.Kickoff, kickoff, 1u64)?
+    assert text_is(kickoff_row[7], "RED")
+    assert text_is(kickoff_row[8], "Yes")
+    let cards = Vec.new<str>(); cards.push("As"); cards.push("Ks"); cards.push("Qs"); cards.push("7s"); cards.push("2d"); cards.push("Jc")
+    let teen = normalize(.TeenPatti, live_entry(.TeenPatti, 1700000000005.0, .Cards { cards: cards, order: .Grouped }, .None, .None))?
+    let teen_row = mapped_row(.TeenPatti, teen, 1u64)?
+    assert text_is(teen_row[5], "Player A")
+    assert text_is(teen_row[6], "Grouped — A: As Ks Qs | B: 7s 2d Jc")
+}
+
+test "unsupported game has no invented live-results sheet" {
+    let result = try { sheet_name(.Baccarat)?; false } catch {
+        LiveResultsError.Invalid => true
+        LiveResultsError.Conflict => false
+        LiveResultsError.InvalidWorkbook => false
+        LiveResultsError.Io => false
+        LiveResultsError.Ods => false
+    }
+    assert result
+}

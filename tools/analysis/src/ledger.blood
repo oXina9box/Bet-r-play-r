@@ -1,0 +1,114 @@
+namespace betr.analysis
+
+fn label(c: Colour) -> str { if c == .A { "A" } else if c == .B { "B" } else { "D" } }
+fn opposite(c: Colour) -> Colour { if c == .A { .B } else { .A } }
+fn money(value: i64, signed: bool) -> str {
+    let out = std.bytes.Bytes.new()
+    if value < 0i64 { out.push_str("-") } else if signed { out.push_str("+") }
+    let n = if value < 0i64 { 0i64 - value } else { value }
+    out.push_i64(n / 10i64)
+    out.push_str(".")
+    out.push_i64(n % 10i64)
+    out.push_str("0")
+    out.to_str() ?? ""
+}
+fn colours(v: [Colour], separator: str) -> str {
+    let out = std.bytes.Bytes.new()
+    for i in 0u64..v.len() {
+        if i > 0u64 { out.push_str(separator) }
+        out.push_str(label(v[i]))
+    }
+    out.to_str() ?? ""
+}
+
+// Mirrors generate-round-ledger.js, including its repeated wrapped round number.
+pub fn kickoff_ledger(rows: [Colour]) -> str {
+    let table = std.bytes.Bytes.new()
+    let sets = std.bytes.Bytes.new()
+    let steps = std.bytes.Bytes.new()
+    let base = Vec.new<Colour>()
+    let group = Vec.new<Colour>()
+    let state: u8 = 0u8
+    let factor = Colour.A
+    let step: u64 = 0u64
+    let set_no: u64 = 0u64
+    let balance: i64 = 1000i64
+    let start_balance: i64 = 1000i64
+    let i: u64 = 0u64
+    let wrapped = false
+    let stakes = [1i64, 2i64, 4i64, 8i64, 16i64]
+    while true {
+        if i >= rows.len() {
+            if !wrapped && state == 2u8 && rows.len() > 0u64 { wrapped = true; i = 0u64 }
+            else { break }
+        }
+        let outcome = rows[i]
+        let round = if wrapped { rows.len() + 1u64 } else { i + 1u64 }
+        let old_base = colours(base.view_of(), " ")
+        let bet_text = "-"
+        let group_text = "-"
+        let pnl: i64 = 0i64
+        let desc = ""
+        if state == 0u8 {
+            if outcome == .Draw { desc = "Skip Draw (Base)" }
+            else {
+                base.push(outcome)
+                desc = "Base collect ${base.len()}/6"
+                if base.len() == 6u64 { state = 1u8 }
+            }
+        } else if state == 1u8 {
+            if outcome == .Draw { desc = "Skip Draw (Factor)" }
+            else {
+                set_no += 1u64
+                factor = outcome
+                group.clear()
+                group.push(outcome)
+                step = 0u64
+                state = 2u8
+                start_balance = balance
+                steps.clear()
+                group_text = "F: ${label(factor)}"
+                desc = "Set $set_no Factor roll"
+            }
+        } else {
+            let stake = stakes[step]
+            let repeat = if base[step + 1u64] == base[0u64] { factor } else { opposite(factor) }
+            let bet = opposite(repeat)
+            let won = outcome == bet
+            pnl = if won { stake * 13i64 } else { 0i64 - stake * 10i64 }
+            balance += pnl
+            if outcome != .Draw { group.push(outcome) }
+            step += 1u64
+            bet_text = "${label(bet)} (${stake}u)"
+            group_text = colours(group.view_of(), " ")
+            let status = if won { "WIN" } else if step == 5u64 { "BUST" } else { "LOSS" }
+            let wrap_text = if wrapped { " (Wrap)" } else { "" }
+            desc = "Set $set_no Step $step $status$wrap_text"
+            steps.push_str("- Step $step: Bet **${label(bet)}** (${stake}u) | Winner: **${label(outcome)}** | P&L: **${money(pnl, true)}** | Balance: **${money(balance, false)}**\n")
+            if won || step == 5u64 {
+                sets.push_str("### Set $set_no [$status] | Net: ${money(balance - start_balance, true)}u | Balance: ${money(balance, false)}\n```\nPosition:     0   1   2   3   4   5\n6-Base:       ${colours(base.view_of(), "   ")}\nFactor Group: ")
+                for j in 0u64..6u64 {
+                    if j > 0u64 { sets.push_str("   ") }
+                    sets.push_str(if j < group.len() { label(group[j]) } else { "·" })
+                }
+                sets.push_str("\n```\n")
+                sets.push_bytes(steps.view_of())
+                let shifted = group.len()
+                for colour in group { base.push(colour) }
+                base = base.slice(base.len() - 6u64, base.len())
+                sets.push_str("- New Base after drop-add ($shifted shifted): `${colours(base.view_of(), " ")}`\n\n")
+                state = 1u8
+            }
+        }
+        let pnl_text = if bet_text == "-" { "0.00" } else { money(pnl, true) }
+        table.push_str("| $round | `$old_base` | `$group_text` | $bet_text | **${label(outcome)}** | $pnl_text | **${money(balance, false)}** | $desc |\n")
+        if wrapped && state == 1u8 { break }
+        i += 1u64
+    }
+    let out = std.bytes.Bytes.new()
+    out.push_str("# The Kickoff: Round-by-Round Simulation Ledger (Start 1)\n\n## Set-by-Set Representation (6-Base with Factor Group Aligned Directly Below)\n\n")
+    out.push_bytes(sets.view_of())
+    out.push_str("## Complete Round-by-Round Table (Rounds 1–224)\n\n| Round | 6 Base | Factor Group | Bet | Winner | Net P&L | New Balance | Description |\n| :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |\n")
+    out.push_bytes(table.view_of())
+    out.to_str() ?? ""
+}

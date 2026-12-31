@@ -1,0 +1,36 @@
+name: Routing
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened, ready_for_review]
+permissions:
+  contents: read
+jobs:
+  branch-policy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - env:
+          SOURCE: ${{ github.head_ref }}
+          TARGET: ${{ github.base_ref }}
+          TITLE: ${{ github.event.pull_request.title }}
+          BODY: ${{ github.event.pull_request.body }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          ORIGIN: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          test "$ORIGIN" = "$GITHUB_REPOSITORY"
+          git cat-file -e "$HEAD^{commit}" 2>/dev/null || { echo "PR head commit $HEAD missing from checkout" >&2; exit 1; }
+          if [ -f scripts/policy.py ]; then
+            python3 scripts/policy.py "$SOURCE" "$TARGET" "$TITLE" "$BODY" "$BASE" "$HEAD"
+          else
+            # Bootstrap fallback solely for adopting Repo-Standard onto a base commit without scripts/policy.py.
+            tmp="$(mktemp)"
+            trap 'rm -f "$tmp"' EXIT
+            git show "$HEAD:scripts/policy.py" > "$tmp"
+            echo "59b4f816e184095c121e60551a37eb53655242a67efefad0f9d1a428d0593f0c  $tmp" | sha256sum -c -
+            python3 "$tmp" "$SOURCE" "$TARGET" "$TITLE" "$BODY" "$BASE" "$HEAD"
+          fi

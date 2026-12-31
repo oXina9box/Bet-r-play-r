@@ -1,0 +1,79 @@
+namespace betr.workbook
+
+/// Failure to convert using the required local LibreOffice executable.
+@derive(Eq, Show, Copy)
+pub enum OdsError {
+    LibreOfficeUnavailable
+    ConversionFailed
+    InvalidFormat
+    Io
+}
+
+/// Convert an XLSX file to ODS in output_dir. The result is named after the source file.
+pub fn xlsx_to_ods(input: str, output_dir: str) -> str needs { std.sys.Process, std.sys.Fs } fails { OdsError } {
+    convert(input, output_dir, "ods")?
+}
+
+/// Convert an ODS file to XLSX in output_dir. The result is named after the source file.
+pub fn ods_to_xlsx(input: str, output_dir: str) -> str needs { std.sys.Process, std.sys.Fs } fails { OdsError } {
+    convert(input, output_dir, "xlsx")?
+}
+
+fn make_profile_dir() -> str needs { std.sys.Fs } fails { OdsError } {
+    for seq in 0u64..64u64 {
+        let candidate = "/tmp/betr-lo-p${seq}"
+        let created = try { std.sys.Fs.create_dir(candidate)?; true } catch {
+            std.sys.IoError { kind: .Exists, .. } => false
+            std.sys.IoError { .. } => fail OdsError.Io
+        }
+        if created { return candidate }
+    }
+    fail OdsError.Io
+}
+
+fn convert(input: str, output_dir: str, format: str) -> str needs { std.sys.Process, std.sys.Fs } fails { OdsError } {
+    let pieces = input.split("/")
+    let source_ext = if format == "ods" { ".xlsx" } else { ".ods" }
+    let Some(name) = pieces.get_cloned(pieces.len() - 1u64) else { fail OdsError.InvalidFormat }
+    if !name.ends_with(source_ext) { fail OdsError.InvalidFormat }
+    let input_exists = try { std.sys.Fs.exists(input)? } catch {
+        std.sys.IoError { .. } => fail OdsError.Io
+    }
+    if !input_exists { fail OdsError.Io }
+    let stem = name[0..(name.len() - source_ext.len())]
+    let target_ext = ".${format}"
+    let output = "${output_dir}/${stem}${target_ext}"
+    let profile = make_profile_dir()?
+    defer {
+        let _cleaned = try { std.sys.Fs.remove_tree(profile)?; true } catch { std.sys.IoError { .. } => false }
+    }
+    let cmd = std.sys.Command {
+        program: "libreoffice",
+        args: [
+            "-env:UserInstallation=file://${profile}",
+            "--headless",
+            "--nologo",
+            "--nodefault",
+            "--norestore",
+            "--convert-to",
+            format.clone(),
+            "--outdir",
+            output_dir.clone(),
+            input.clone(),
+        ],
+        cwd: "",
+        stdout: .Capture,
+        stderr: .Capture,
+        timeout_ns: 0u64,
+    }
+    let _result = try { std.sys.Process.run(cmd)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail OdsError.LibreOfficeUnavailable
+        std.sys.IoError { .. } => fail OdsError.Io
+        std.sys.Nonzero { .. } => fail OdsError.ConversionFailed
+    }
+    let output_exists = try { std.sys.Fs.exists(output)? } catch {
+        std.sys.IoError { .. } => fail OdsError.Io
+    }
+    if !output_exists { fail OdsError.ConversionFailed }
+    output
+}

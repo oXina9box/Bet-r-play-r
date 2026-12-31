@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Bet-R Play-R</title>
+  <link rel="stylesheet" href="/tokens.css">
+  <link rel="stylesheet" href="/styles.css">
+</head>
+<body>
+  <main id="surface" data-capture-scroll="true" aria-label="Bet-R Play-R workbench">
+    <canvas id="back" aria-hidden="true"></canvas>
+    <canvas id="labels" aria-hidden="true"></canvas>
+    <div id="access"></div>
+  </main>
+  <p id="error" role="alert" hidden></p>
+  <p id="status" aria-live="polite"></p>
+  <p id="counter" hidden></p>
+  <p id="stats" hidden></p>
+  <div id="blood-ui-live-polite" class="sr-only" aria-live="polite"></div>
+  <div id="blood-ui-live-assertive" class="sr-only" aria-live="assertive"></div>
+  <script type="module" src="/boot.js"></script>
+</body>
+</html>

@@ -1,0 +1,190 @@
+namespace betr.server
+
+test "CLI flags configure port and storage directories" {
+    let options = parse_args(["--port=47616", "--data-dir=tmp/data", "--results-dir=tmp/results"])?
+    assert options.port == 47616u16
+    assert options.data_dir == "tmp/data"
+    assert options.results_dir == "tmp/results"
+    let invalid = try { let _o = parse_args(["--port=80"])?; false } catch {
+        std.Malformed { .. } => true,
+        std.Overflow { .. } => false,
+    }
+    assert invalid
+}
+
+test "ping is loopback-ready and carries security headers" {
+    provide { std.sys.Host, ServerLive(Options {}), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let res = http.call(.Get, "/ping")
+        assert res.status == 200u16
+        assert res.header("X-Content-Type-Options") == .Some("nosniff")
+        assert res.header("Cross-Origin-Resource-Policy") == .Some("same-origin")
+        assert res.header("Content-Security-Policy") is .Some(_)
+    }
+}
+
+test "missing data returns null and an ETag" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { data_dir: "server-test" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let res = http.call(.Get, "/data")
+        assert res.status == 200u16
+        assert res.header("ETag") == .Some(etag("null"))
+    }
+}
+
+test "live-results errors map to client and server statuses" {
+    assert sync_error_response(.Invalid).status == 400u16
+    assert sync_error_response(.Conflict).status == 409u16
+    assert sync_error_response(.InvalidWorkbook).status == 500u16
+    assert sync_error_response(.Io).status == 500u16
+    assert sync_error_response(.Ods).status == 500u16
+}
+
+test "legacy OCR route is not exposed" {
+    provide { std.sys.Host, ServerLive(Options {}), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let res = http.call(.Get, "/ocr")
+        assert res.status == 404u16
+        assert res.header("Content-Security-Policy") is .Some(_)
+    }
+}
+
+test "unmatched routes are not served from disk" {
+    provide { std.sys.Host, ServerLive(Options {}), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let res = http.call(.Get, "/../../etc/passwd")
+        assert res.status == 404u16
+    }
+}
+test "data writes require a current If-Match" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { data_dir: "server-test" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let valid = betr.core.encode(betr.core.create_default())
+        let missing = http.call(.Post, "/data", "Content-Type: application/json\r\n", valid)
+        assert missing.status == 428u16
+        let stale = http.call(.Post, "/data", "If-Match: \"stale\"\r\n", valid)
+        assert stale.status == 412u16
+        assert !std.sys.Fs.exists("server-test/betrplayr.json")?
+    }
+}
+
+test "data writes validate then atomically replace the stored JSON" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { data_dir: "server-test" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        std.sys.Fs.make_dir_all("server-test")?
+        std.sys.Fs.write("server-test/betrplayr.json", std.bytes.of_str("null"))?
+        let valid = betr.core.encode(betr.core.create_default())
+        let res = http.call(.Post, "/data", "If-Match: ${etag("null")}\r\n", valid)
+        assert res.status == 200u16
+        assert std.sys.Fs.read_text("server-test/betrplayr.json")? == valid
+        assert std.sys.Fs.read_text("server-test/backups/1970-01-01.json")? == valid
+        let bad = http.call(.Post, "/data", "If-Match: ${etag(valid)}\r\n", "{}")
+        assert bad.status == 400u16
+        assert std.sys.Fs.read_text("server-test/betrplayr.json")? == valid
+    }
+}
+test "same-clock saves preserve each prior version and replace the daily backup" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { data_dir: "server-save-collision-test" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let first = betr.core.encode(betr.core.create_default())
+        std.sys.Fs.make_dir_all("server-save-collision-test")?
+        std.sys.Fs.write("server-save-collision-test/betrplayr.json", std.bytes.of_str(first))?
+        let next = first.replace("\"audioFeedback\":false", "\"audioFeedback\":true")
+        let saved = http.call(.Post, "/data", "If-Match: ${etag(first)}\r\n", next)
+        assert saved.status == 200u16
+        let second = first.replace("\"voiceEntry\":false", "\"voiceEntry\":true")
+        let saved_again = http.call(.Post, "/data", "If-Match: ${etag(next)}\r\n", second)
+        assert saved_again.status == 200u16
+        let files = std.sys.Fs.list("server-save-collision-test/backups")?
+        assert files.len() == 3u64
+        assert std.sys.Fs.read_text("server-save-collision-test/backups/pre-save-0-0.json")? == first
+        assert std.sys.Fs.read_text("server-save-collision-test/backups/pre-save-0-1.json")? == next
+        assert std.sys.Fs.read_text("server-save-collision-test/backups/1970-01-01.json")? == second
+    }
+}
+test "snapshot validates and stores a pre-import backup" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { data_dir: "server-test" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let valid = betr.core.encode(betr.core.create_default())
+        let res = http.call(.Post, "/snapshot", "Content-Type: application/json\r\n", valid)
+        assert res.status == 200u16
+        assert std.sys.Fs.exists("server-test/backups")?
+        let bad = http.call(.Post, "/snapshot", "", "{}")
+        assert bad.status == 400u16
+    }
+}
+test "same-clock snapshots keep distinct pre-import backups" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { data_dir: "server-snapshot-collision-test" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let first = betr.core.encode(betr.core.create_default())
+        let second = betr.core.encode(betr.core.create_default())
+        assert http.call(.Post, "/snapshot", "", first).status == 200u16
+        assert http.call(.Post, "/snapshot", "", second).status == 200u16
+        let files = std.sys.Fs.list("server-snapshot-collision-test/backups")?
+        assert files.len() == 2u64
+        assert files[0].name != files[1].name
+        assert std.sys.Fs.read_text("server-snapshot-collision-test/backups/${files[0].name}")? == first
+    }
+}
+
+test "backup directory failure rejects snapshot and save without changing data" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { data_dir: "blocked" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        std.sys.Fs.write("blocked", std.bytes.of_str("file"))?
+        let valid = betr.core.encode(betr.core.create_default())
+        assert http.call(.Post, "/snapshot", "", valid).status == 500u16
+        assert http.call(.Post, "/data", "If-Match: ${etag("null")}\r\n", valid).status == 500u16
+        assert std.sys.Fs.read_text("blocked")? == "file"
+    }
+}
+
+test "requests reject nonlocal or malformed hosts" {
+    provide { std.sys.Host, ServerLive(Options {}), ServerApi.Http.App, Security, http.Call.Loopback } {
+        for host in ["evil.test", "localhost.evil.test", "127.0.0.1.evil.test"] {
+            let res = http.call(.Get, "/data", "Host: ${host}\r\n")
+            assert res.status == 403u16
+        }
+        for host in ["localhost:99999", "localhost:abc"] {
+            let res = http.call(.Get, "/data", "Host: ${host}\r\n")
+            assert res.status == 400u16 || res.status == 403u16
+        }
+        assert http.call(.Get, "/ping", "Host: 127.0.0.1:47615\r\n").status == 200u16
+        assert http.call(.Get, "/ping", "Host: localhost\r\n").status == 200u16
+    }
+}
+
+test "write routes reject foreign origins" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { data_dir: "server-test" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let res = http.call(.Post, "/data", "Origin: http://evil.test\r\nHost: 127.0.0.1:47615\r\n", "{}")
+        assert res.status == 403u16
+    }
+}
+
+test "security layer enforces the request bucket" {
+    provide { std.sys.Host, ServerLive(Options {}), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let last = 0u16
+        for i in 0..1201u64 {
+            let res = http.call(.Get, "/ping")
+            if i < 1200u64 { assert res.status == 200u16 }
+            else { last = res.status }
+        }
+        assert last == 429u16
+    }
+}
+
+test "session end rejects invalid payloads without calling workbook sync" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { results_dir: "server-results" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let bad = http.call(.Post, "/session/end", "", "{}")
+        assert bad.status == 400u16
+        assert !std.sys.Fs.exists("server-results")?
+    }
+}
+test "session end rejects Baccarat because no result-sheet contract exists" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.SystemProcess, ServerLive(Options { results_dir: "server-results" }), ServerApi.Http.App, Security, http.Call.Loopback } {
+        let entry = betr.core.Entry {
+            t: 1.0
+            s: "1"
+            raw: .Winner(.Tie)
+            cfg: betr.core.default_config(.Baccarat)
+            nb: .None
+            screen: .None
+            wager: .None
+            score_hit: .None
+            manual_amount: .None
+        }
+        let body = betr.core.encode_session_payload(.Baccarat, [entry])
+        let res = http.call(.Post, "/session/end", "", body)
+        assert res.status == 400u16
+        assert !std.sys.Fs.exists("server-results")?
+    }
+}

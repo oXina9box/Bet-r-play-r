@@ -1,0 +1,147 @@
+namespace betr.web
+test "analysis tabs use core results and explain insufficient history" {
+    let app = App { data: betr.core.create_default() }
+    let rolling = analysis_lines(app)
+    assert rolling[0u64] == "ROLLING CONFIRMATION"
+    assert rolling[2u64].contains("Waiting for active bet.")
+
+    app.analysis_tab = 1u8
+    let deep = analysis_lines(app)
+    assert deep[1u64] == "0 / 8 side results collected"
+
+    app.analysis_tab = 2u8
+    let simulation = analysis_lines(app)
+    assert simulation[2u64] == "Replay is not a forecast"
+
+    app.analysis_tab = 3u8
+    let strategy = analysis_lines(app)
+    assert strategy[0u64] == "STRATEGY · RECORDED SETS"
+    assert strategy[2u64].contains("Sets 0")
+}
+
+test "analysis historical replay and deep view use recorded outcomes" {
+    let app = App { data: betr.core.create_default() }
+    for _ in 0..12u64 { record(mut app, .Some(.A)) }
+    app.analysis_tab = 1u8
+    let deep = analysis_lines(app)
+    assert deep[1u64].contains("Streak")
+    assert deep[2u64].contains("projects B")
+
+    app.analysis_tab = 2u8
+    let simulation = analysis_lines(app)
+    assert simulation[0u64] == "WAIT AFTER BUST · HISTORICAL REPLAY"
+    assert simulation[1u64].contains("0:")
+    assert simulation[2u64].contains("Not a forecast")
+
+    app.analysis_tab = 3u8
+    let strategy = analysis_lines(app)
+    assert strategy[2u64].contains("Won")
+}
+
+test "speech records complete game entries through core parsing" {
+    let app = App { data: betr.core.create_default() }
+    assert speech_result(mut app, "one two three")
+    assert app.entries.len() == 1u64
+    assert app.entries[0u64].raw is .Some(.Dice(_))
+
+    app.game = .TeenPatti
+    app.pending_cards.clear()
+    assert speech_result(mut app, "ace of spades king hearts queen clubs")
+    assert app.entries.len() == 1u64
+    assert app.pending_cards.len() == 3u64
+    assert app.pending_cards[0u64] == "As"
+
+    app.game = .Baccarat
+    app.pending_cards.clear()
+    assert speech_result(mut app, "ace spades king hearts")
+    assert app.pending_cards.len() == 2u64
+    assert app.pending_cards[1u64] == "Kh"
+}
+
+test "speech commands use existing actions and invalid input is atomic" {
+    let app = App { data: betr.core.create_default() }
+    assert speech_result(mut app, "player won")
+    assert app.entries.len() == 1u64
+    assert app.entries[0u64].side is .Some(.A)
+    assert speech_result(mut app, "new session")
+    assert app.session_no == 2u64
+    assert !speech_result(mut app, "undo then six")
+    assert app.entries.len() == 1u64
+
+    app.game = .TeenPatti
+    let before = app.pending_cards.len()
+    assert !speech_result(mut app, "ace spades king mystery")
+    assert app.pending_cards.len() == before
+    assert !speech_result(mut app, "ace spades ace spades")
+    assert app.pending_cards.len() == before
+}
+
+test "speech state events track listening and preserve errors" {
+    let app = App { data: betr.core.create_default() }
+    assert speech_state(mut app, "started", .None)
+    assert app.voice_listening
+    app.voice_enabled = true
+    assert speech_state(mut app, "error", .Some("not-allowed"))
+    assert !app.voice_enabled && !app.voice_listening
+    assert app.status == "not-allowed"
+    assert !speech_state(mut app, "unknown", .None)
+}
+
+test "game entries persist with valid game-specific fields and real timestamps" {
+    let app = App { data: betr.core.create_default(), now_ms: 1798386300000.0 }
+    for game in [betr.core.GameId.SicBo, .TeenPatti, .Baccarat, .Kickoff] {
+        select_game(mut app, game)
+        record(mut app, .Some(.A))
+        let entry = app.entries[0u64]
+        assert entry.t == app.now_ms
+        assert entry.score_hit is .None
+        assert (try betr.core.validate(app.data)).is_ok()
+        undo_entry(mut app)
+    }
+}
+
+test "pending entry undo and clear preserve completed Sic Bo history" {
+    let app = App { data: betr.core.create_default() }
+    add_die(mut app, 1u8)
+    add_die(mut app, 4u8)
+    add_die(mut app, 6u8)
+    add_die(mut app, 2u8)
+    undo_entry(mut app)
+    assert app.pending_dice.is_empty()
+    assert app.entries.len() == 1u64
+    add_die(mut app, 3u8)
+    clear_pending(mut app)
+    assert app.pending_dice.is_empty()
+    assert app.entries.len() == 1u64
+}
+
+test "session actions isolate strategy and flag only the latest Kickoff roll" {
+    let app = App { data: betr.core.create_default() }
+    select_game(mut app, .Kickoff)
+    for _ in 0..6u64 { record(mut app, .Some(.A)) }
+    toggle_score_hit(mut app)
+    assert app.entries[5u64].score_hit == .Some(true)
+    assert app.entries[4u64].score_hit is .None
+    add_die(mut app, 6u8)
+    new_session(mut app)
+    assert app.pending_dice.is_empty()
+    assert app.entries.len() == 6u64
+    assert app.result.rows.is_empty()
+    assert app.result.next.phase == .Collect
+    undo_entry(mut app)
+    assert app.entries.len() == 6u64
+    toggle_score_hit(mut app)
+    assert app.entries[5u64].score_hit == .Some(true)
+    select_game(mut app, .SicBo)
+    add_die(mut app, 5u8)
+    select_game(mut app, .Kickoff)
+    assert app.pending_dice.is_empty()
+}
+
+test "manual Teen Patti follows the live dealer's alternating order" {
+    let app = App { data: betr.core.create_default(), game: .TeenPatti }
+    assert speech_result(mut app, "two hearts ace hearts two diamonds queen spades two spades king spades")
+    assert app.entries.len() == 1u64
+    assert app.entries[0u64].side == .Some(.A)
+    assert app.entries[0u64].raw is .Some(.Cards { order: .Alternating, .. })
+}

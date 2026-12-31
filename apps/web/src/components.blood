@@ -1,0 +1,81 @@
+namespace betr.web
+
+pub fn control_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col_surface_2()), hover_bg: .Some(col_rule()), pressed_bg: .Some(col_rule()), border: .Some(col_rule()), color: .Some(col_ink()), pad: ui.Insets.all(4.0), radius: 4.0, font: font_display(13.0) })
+}
+
+pub fn panel_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col_surface()), pad: ui.Insets.all(8.0), radius: 4.0 })
+}
+
+pub fn sheet_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { bg: .Some(col_surface()), pad: ui.Insets.all(12.0), radius: 8.0, border: .Some(col_rule()) })
+}
+
+/// Bead plate: last `entries` results as fixed-size colored beads. A = amber, B = cyan, draw = violet.
+pub fn bead_plate<Msg>(mut v: ui.View<Msg>, entries: Vec<betr.core.PlayEntry>) {
+    let start = if entries.len() > 12u64 { entries.len() - 12u64 } else { 0u64 }
+    v.row("bead-strip", ui.Box { gap: 4.0, h: .Fixed(28.0), align: .Center }, |mut v| {
+        for i in start..entries.len() {
+            let entry = entries[i]
+            let (bg, label) = match entry.side {
+                .Some(.A) => (col_amber(), "A")
+                .Some(.B) => (col_cyan(), "B")
+                .None => (col_draw(), "D")
+            }
+            let bead_st = v.style(ui.Style { bg: .Some(bg), radius: 4.0, color: .Some(col_paper()), font: font_display(12.0), pad: ui.Insets.all(2.0) })
+            v.col_ix(i - start, ui.Box { w: .Fixed(24.0), h: .Fixed(24.0), style: bead_st }, |mut v| {
+                v.text("bead", label, ui.StyleId.none())
+            })
+        }
+        if entries.len() == 0u64 { v.text("bead-empty", "NO RESULTS", dim_style(mut v)) }
+    })
+}
+
+pub fn dim_style<Msg>(mut v: ui.View<Msg>) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(col_muted()), font: font_body(12.0) })
+}
+
+/// Top-rail save status pill: loading, saved, or error with the failure message.
+pub fn save_status_text(s: App) -> str {
+    if !s.loaded { "LOADING" }
+    else if s.save_error is .Some(message) { "SAVE ERROR ${message}" }
+    else if s.saving { "SAVING" }
+    else { "SAVED" }
+}
+
+fn target_progress(target: Option<f64>, net: f64) -> str {
+    let .Some(goal) = target else { return "" }
+    if goal <= 0.0 { return "" }
+    let goal_text = betr.core.format_mult(betr.core.js_round(goal * 100.0) / 100.0)
+    if net >= goal { return "TARGET ${goal_text} · REACHED" }
+    let remaining = betr.core.js_round((goal - net) * 100.0) / 100.0
+    "TARGET ${goal_text} · NEED ${betr.core.format_mult(remaining)}"
+}
+
+fn spoken_side(game: betr.core.GameId, side: Option<betr.core.Side>) -> str {
+    let .Some(winner) = side else { return "Draw" }
+    let first = winner == .A
+    match game {
+        .SicBo => if first { "Big" } else { "Small" }
+        .Kickoff => if first { "Red" } else { "Blue" }
+        .TeenPatti => if first { "Player A" } else { "Player B" }
+        .Baccarat => if first { "Player" } else { "Banker" }
+    }
+}
+
+fn announce_round(mut s: App, outcome: betr.core.Outcome) {
+    if !s.data.audio_feedback { return }
+    let winner = if outcome.triple { "Triple" } else { spoken_side(s.game, outcome.side) }
+    let next = s.result.next
+    let advice = match next.phase {
+        .Bet => "Bet ${spoken_side(s.game, next.side)}, ${next.amount}."
+        .Continue => "Optional bet on ${spoken_side(s.game, next.side)}, ${next.amount}."
+        .FactorDelay => "Wait ${next.left} rolls for the pattern."
+        .Cooldown => "Wait ${next.left} rolls."
+        .Factor => "No bet. Next roll sets the factor."
+        .Collect => "No bet. Collecting results."
+    }
+    let text = json_quote("${winner}. ${advice}")
+    s.bridge_out.push("{\"op\":\"announce\",\"text\":${text}}")
+}

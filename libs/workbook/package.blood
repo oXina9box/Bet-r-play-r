@@ -1,0 +1,11 @@
+Package {
+    name: "betr.workbook"
+    src: "src"
+    caps: [.Fs, .Process, .Env]
+    deps: [
+        Dep { name: "zip", source: .Blood }
+        Dep { name: "xml", source: .Blood }
+        Dep { name: "csv", source: .Blood }
+        Dep { name: "betr.core" }
+    ]
+}

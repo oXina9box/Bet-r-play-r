@@ -1,0 +1,21 @@
+name: Mirror
+on:
+  push:
+    branches: [dev, staging, production]
+permissions:
+  contents: read
+concurrency:
+  group: mirror-${{ github.ref_name }}
+  cancel-in-progress: false
+jobs:
+  mirror:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash scripts/mirror.sh
+        env:
+          GITLAB_REPO_URL: ${{ vars.GITLAB_REPO_URL }}
+          GITLAB_MIRROR_TOKEN: ${{ secrets.GITLAB_MIRROR_TOKEN }}

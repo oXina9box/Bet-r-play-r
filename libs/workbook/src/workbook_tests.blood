@@ -1,0 +1,71 @@
+namespace betr.workbook
+
+fn small_rounds() -> Vec<KickoffRound> {
+    let rounds = Vec.new<KickoffRound>()
+    let outcomes = ["A", "B", "D"]
+    for i in 0u64..3u64 {
+        rounds.push(KickoffRound {
+            key: "r${i}",
+            timestamp: 1700000000000u64 + i,
+            session: "s1",
+            outcome: outcomes[i].clone(),
+            loss_all: outcomes[i] == "D",
+            raw: "",
+            round_id: i + 1u64,
+            site: "shuff",
+            source_index: i + 1u64,
+        })
+    }
+    rounds
+}
+
+test "betting refresh replaces history and preserves compact layout" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("tests/fixtures/workbooks/Sic_Bo_Tests_small.xlsx")?
+        let out = refresh_betting_workbook(bytes.view_of(), small_rounds(), "fixture-source")?
+        let wb = read(out.view_of())?
+        assert wb.sheets.len() == 3u64
+        let results = Workbook.read_cells(wb, "Results")?
+        // Source label propagated to Results!A3.
+        match results[2][0].value {
+            .String { value } => assert value == "fixture-source"
+            _ => assert false
+        }
+        // First history row: round number A=1, outcome I=A, key G=r0.
+        match results[4][0].value { .Number { value } => assert value == 1.0, _ => assert false }
+        match results[4][8].value { .String { value } => assert value == "A", _ => assert false }
+        match results[4][6].value { .String { value } => assert value == "r0", _ => assert false }
+        // Third row is a Draw with loss-all TRUE.
+        match results[6][8].value { .String { value } => assert value == "D", _ => assert false }
+        match results[6][5].value { .Bool { value } => assert value, _ => assert false }
+        // Rows beyond the imported history are blanked.
+        match results[7][8].value { .Blank => {}, _ => assert false }
+        // Compact marker preserved.
+        let settings = Workbook.read_cells(wb, "Configurations")?
+        match settings[0][25].value { .String { value } => assert value == "BET_R_COMPACT_V1", _ => assert false }
+    }
+}
+
+test "betting refresh rejects a non-compact template" {
+    provide { std.sys.Host } {
+        let bytes = std.sys.Fs.read("tests/fixtures/workbooks/The_Kickoff_Tests.xlsx")?
+        let failed = try { refresh_betting_workbook(bytes.view_of(), small_rounds(), "x")?; false } catch { zip.Error.Malformed => true, _ => ? }
+        assert failed
+    }
+}
+
+test "history CSV loads normalized rounds by header name" {
+    let csv = "Round key,Timestamp,Session,Outcome,Loss all,Raw details,Round ID,Site,Source index\nr0,1700000000000,s1,A,FALSE,\"[1,2,3]\",1,shuff,1\nr1,1700000001000,s1,D,TRUE,\"[3,3,3]\",2,shuff,2\n"
+    let rounds = load_rounds_csv(csv)?
+    assert rounds.len() == 2u64
+    assert rounds[0].outcome == "A" && !rounds[0].loss_all
+    assert rounds[1].outcome == "D" && rounds[1].loss_all
+    assert rounds[1].timestamp == 1700000001000u64
+    assert rounds[0].raw == "[1,2,3]"
+}
+
+test "history CSV rejects invalid outcome" {
+    let csv = "Outcome\nX\n"
+    let failed = try { load_rounds_csv(csv)?; false } catch { std.Malformed { .. } => true }
+    assert failed
+}
