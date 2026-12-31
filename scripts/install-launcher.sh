@@ -26,7 +26,7 @@ cat >"$unit_tmp" <<UNIT
 Description=Bet-R Play-R local data server
 
 [Service]
-WorkingDirectory=$DIR
+WorkingDirectory="$DIR"
 ExecStart="$SERVER" --port=47615
 Restart=on-failure
 RestartSec=2

@@ -2,7 +2,7 @@
 
 - Status: Accepted
 - Date: 2026-12-27
-- Task: CU-BLOOD (provisional local task id; replace with the real ClickUp id before opening a PR or merging to shared branches)
+- Task: CU-1k6098mn5ud (supersedes provisional CU-BLOOD)
 
 ## Context
 

@@ -73,6 +73,38 @@ fn load_rounds(opts: Options) -> Vec<betr.workbook.KickoffRound> needs { std.sys
     fail std.Malformed { at: 0u64 }
 }
 
+fn count_calc_errors(text: str) -> u64 fails { std.json.Bad } {
+    let cursor = std.json.Cursor.new(text)
+    let errors = 0u64
+    while true {
+        let next = cursor.next_field()?
+        let .Some(field) = next else { break }
+        let val = field.value
+        if field.key_str()? == "errors" && val.kind()? == .Array {
+            while true {
+                let .Some(_) = val.next_elem()? else { break }
+                errors += 1u64
+            }
+        } else if val.kind()? == .Object {
+            if val.opt_field("errors")? is .Some(arr) && arr.kind()? == .Array {
+                let items = arr
+                while true {
+                    let .Some(_) = items.next_elem()? else { break }
+                    errors += 1u64
+                }
+            }
+        }
+    }
+    errors
+}
+
+fn ensure_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent = std.path.parent(path) catch { NotFound { .. } => return }
+    if !parent.is_empty() && parent != "." {
+        std.sys.Fs.make_dir_all(parent)?
+    }
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad, zip.Error, xml.Error, std.Overflow, betr.workbook.OdsError } {
     let args = std.os.args()
     let opts = parse(args)?
@@ -86,9 +118,13 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Proc
         let base = std.sys.temp_dir()
         let dir = "${base}/betr-verify-${std.time.wall_ns()}"
         std.sys.Fs.make_dir_all(dir)?
+        defer {
+            let _cleaned = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false }
+        }
         let report = "${dir}/calc.json"
+        let python = if (std.sys.Fs.exists("/usr/bin/python3") catch { std.sys.IoError { .. } => false }) { "/usr/bin/python3" } else { "python3" }
         let cmd = std.sys.Command {
-            program: "python3",
+            program: python,
             args: ["tests/workbook/verify_calc.py", output.clone(), "--output", report.clone()],
             cwd: "",
             stdout: .Capture,
@@ -96,31 +132,19 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Proc
             timeout_ns: 0u64,
         }
         let result = try { std.sys.Process.run(cmd)? } catch {
-            std.sys.Nonzero { .. } => {
+            std.sys.Nonzero { output: child_out } => {
                 std.sys.Stdio.write_out(std.bytes.of_str("VERIFY FAILED: Calc recalculation errored\n").view_of())?
+                if !child_out.stderr.is_empty() { std.sys.Stdio.write_out(std.bytes.of_str(child_out.stderr).view_of())? }
+                else if !child_out.stdout.is_empty() { std.sys.Stdio.write_out(std.bytes.of_str(child_out.stdout).view_of())? }
                 return 1u8
             }
             _ => ?
         }
         std.sys.Stdio.write_out(std.bytes.of_str(result.stdout).view_of())?
         let text = std.sys.Fs.read_text(report)?
-        let cursor = std.json.Cursor.new(text)
-        let mut_errors = 0u64
-        // Count formula errors across every inspected sheet block.
-        while true {
-            let next = cursor.next_field()?
-            let .Some(field) = next else { break }
-            if field.key_str()? == "errors" {
-                let arr = field.value
-                while true {
-                    let el = arr.next_elem()?
-                    let .Some(_) = el else { break }
-                    mut_errors += 1u64
-                }
-            }
-        }
-        if mut_errors > 0u64 {
-            std.sys.Stdio.write_out(std.bytes.of_str("VERIFY FAILED: ${mut_errors} formula errors\n").view_of())?
+        let errors = count_calc_errors(text)?
+        if errors > 0u64 {
+            std.sys.Stdio.write_out(std.bytes.of_str("VERIFY FAILED: ${errors} formula errors\n").view_of())?
             return 1u8
         }
         std.sys.Stdio.write_out(std.bytes.of_str("VERIFY OK: no formula errors\n").view_of())?
@@ -151,7 +175,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Proc
         } else {
             betr.workbook.refresh_betting_workbook(template_bytes.view_of(), rounds, label)?
         }
-        std.sys.Fs.make_dir_all(opts.output_dir)?
+        ensure_parent(output_file)?
+        if opts.output is .None || opts.convert || opts.store {
+            std.sys.Fs.make_dir_all(opts.output_dir)?
+        }
         std.sys.Fs.write(output_file, output)?
         if opts.convert {
             let ods = betr.workbook.xlsx_to_ods(output_file, opts.output_dir)?

@@ -1,9 +1,14 @@
 const { test, expect } = require('@playwright/test');
-const { readState, openApp, clickControl, emitEvent } = require('./helpers');
+const { readState, openApp, resetApp, clickControl, emitEvent } = require('./helpers');
 
 const PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
 test.describe('Visual recorder sheet', () => {
+  test.beforeEach(async ({ page }) => {
+    await openApp(page);
+    await resetApp(page);
+  });
+
   test('recorder opens as an overlay sheet', async ({ page }) => {
     await openApp(page);
     await clickControl(page, 'RECORDER');
@@ -15,24 +20,34 @@ test.describe('Visual recorder sheet', () => {
   test('capture observation queues an OCR request', async ({ page }) => {
     await openApp(page);
     await clickControl(page, 'RECORDER');
-    await emitEvent(page, 3, {
-      frameId: 'frame-1',
-      capturedAt: 1735350000000,
-      image: PNG,
-      area: { x: 0, y: 0, width: 320, height: 120, sourceWidth: 640, sourceHeight: 240, rotation: 0 },
-    });
-    const state = await readState(page);
-    expect(state.toast).toContain('Reading capture');
-    // The bridge must have queued an ocr.request for the same frame.
-    const commands = await page.evaluate(() => {
+    // Emit capture and drain synchronously in one JS turn so rAF cannot steal ocr.request.
+    const { state, commands } = await page.evaluate((png) => {
       const ui = window.__betr.ui;
-      const ptr = ui.allocBytes(new Uint8Array(65536));
+      const payload = {
+        frameId: 'frame-1',
+        capturedAt: 1735350000000,
+        image: png,
+        area: { x: 0, y: 0, width: 320, height: 120, sourceWidth: 640, sourceHeight: 240, rotation: 0 },
+      };
+      const enc = new TextEncoder().encode(JSON.stringify(payload));
+      const p1 = ui.allocBytes(enc);
+      try { ui.callExport('bridge_op', 3, p1, enc.length); } finally { ui.freeBytes(p1, enc.length); }
+      const p2 = ui.callExport('blood_alloc', 16384, 16);
+      let state;
       try {
-        const n = ui.callExport('bridge_drain', ptr, 65536);
-        const text = new TextDecoder().decode(new Uint8Array(ui.memory.buffer, ptr, n));
-        return text.split('\n').filter(Boolean).map(line => JSON.parse(line));
-      } finally { ui.freeBytes(ptr, 65536); }
-    });
+        const n = ui.callExport('state_json', p2, 16384);
+        state = JSON.parse(new TextDecoder().decode(new Uint8Array(ui.memory.buffer, p2, n)));
+      } finally { ui.callExport('blood_free', p2, 16384); }
+      const p3 = ui.allocBytes(new Uint8Array(65536));
+      let commands;
+      try {
+        const n = ui.callExport('bridge_drain', p3, 65536);
+        const text = new TextDecoder().decode(new Uint8Array(ui.memory.buffer, p3, n));
+        commands = text.split('\n').filter(Boolean).map(line => JSON.parse(line));
+      } finally { ui.freeBytes(p3, 65536); }
+      return { state, commands };
+    }, PNG);
+    expect(state.toast).toContain('Reading capture');
     const ocr = commands.find(c => c.op === 'ocr.request');
     expect(ocr).toBeTruthy();
     expect(ocr.frameId).toBe('frame-1');

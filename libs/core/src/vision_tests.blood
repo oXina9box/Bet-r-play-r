@@ -28,6 +28,7 @@ test "round IDs require one ID tied to a clock" {
 
 test "Sic Bo history and money reject malformed values" {
     assert parse_sicbo_history(" 16 6 4 6 ") is .Some(row) && row.total == 16u8 && row.dice[0] == 6u8
+    assert parse_sicbo_history("16\t6\n4\r6") is .Some(ws) && ws.total == 16u8 && ws.dice[2] == 6u8
     assert parse_sicbo_history("16 6 4 5") is .None
     assert parse_sicbo_history("18 6 6 6") is .Some(_)
     assert parse_money("GC 3,230.04") is .Some(gc) && gc.amount == 3230.04 && gc.currency == "GC"

@@ -1,7 +1,12 @@
 const { test, expect } = require('@playwright/test');
-const { readState, openApp, clickControl } = require('./helpers');
+const { readState, openApp, waitForSaveIdle, resetApp, clickControl } = require('./helpers');
 
 test.describe('App state and update loop', () => {
+  test.beforeEach(async ({ page }) => {
+    await openApp(page);
+    await resetApp(page);
+  });
+
   test('initial state is a fresh Sic Bo book', async ({ page }) => {
     await openApp(page);
     const state = await readState(page);
@@ -87,17 +92,10 @@ test.describe('App state and update loop', () => {
     expect(state.settings.group).toBe(7);
     expect(state.settings.unit).toBe(2);
     // Let the bridge flush the save, then prove persistence across a reload.
-    await page.waitForFunction(() => {
-      const ui = window.__betr.ui;
-      const ptr = ui.callExport('blood_alloc', 16384, 16);
-      try {
-        const n = ui.callExport('state_json', ptr, 16384);
-        const text = new TextDecoder().decode(new Uint8Array(ui.memory.buffer, ptr, n));
-        return text.includes('"saving":false');
-      } finally { ui.callExport('blood_free', ptr, 16384); }
-    }, null, { timeout: 10000 });
+    await waitForSaveIdle(page);
     await page.reload();
     await page.waitForFunction(() => !!window.__betr, null, { timeout: 15000 });
+    await waitForSaveIdle(page);
     state = await readState(page);
     expect(state.settings.group).toBe(7);
     expect(state.settings.unit).toBe(2);

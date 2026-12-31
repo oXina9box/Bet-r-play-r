@@ -37,7 +37,7 @@ test "betting refresh replaces history and preserves compact layout" {
         match results[4][6].value { .String { value } => assert value == "r0", _ => assert false }
         // Third row is a Draw with loss-all TRUE.
         match results[6][8].value { .String { value } => assert value == "D", _ => assert false }
-        match results[6][5].value { .String { value } => assert value == "TRUE", _ => assert false }
+        match results[6][5].value { .Bool { value } => assert value, _ => assert false }
         // Rows beyond the imported history are blanked.
         match results[7][8].value { .Blank => {}, _ => assert false }
         // Compact marker preserved.

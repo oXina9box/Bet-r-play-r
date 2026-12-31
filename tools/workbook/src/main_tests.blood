@@ -1,0 +1,10 @@
+namespace betr.workbook.cli
+
+test "count_calc_errors sums nested sheet errors and ignores empty" {
+    let clean = r#"{"Comparison":{"values":[],"errors":[]},"sheetNames":["Comparison"]}"#
+    assert count_calc_errors(clean)? == 0u64
+    let broken = r#"{"S1":{"errors":[{"row":1},{"row":2}]},"Comparison":{"errors":[]},"sheetNames":["S1","Comparison"]}"#
+    assert count_calc_errors(broken)? == 2u64
+    let top = r#"{"errors":[{"row":3}]}"#
+    assert count_calc_errors(top)? == 1u64
+}

@@ -224,6 +224,7 @@ fn rows_equal(a: Vec<CellValue>, b: Vec<CellValue>) -> bool {
     for i in 0..a.len() {
         let equal = match a[i] {
             .Blank => is_blank(b[i])
+            .Bool { value } => match b[i] { .Bool { value: other } => value == other, _ => false }
             .String { value } => text_is(b[i], value)
             .Number { value } => number_is(b[i], value)
             .Formula { .. } => false

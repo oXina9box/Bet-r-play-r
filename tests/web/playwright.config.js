@@ -16,7 +16,7 @@ module.exports = defineConfig({
     baseURL: process.env.BETR_URL || 'http://127.0.0.1:47615',
     trace: 'retain-on-failure',
     launchOptions: {
-      executablePath: process.env.BETR_CHROME || systemChrome,
+      executablePath: process.env.BETR_CHROME || (process.env.CI ? undefined : systemChrome),
       args: ['--no-sandbox', '--disable-gpu'],
     },
   },

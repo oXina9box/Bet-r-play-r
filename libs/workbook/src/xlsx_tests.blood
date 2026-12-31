@@ -159,6 +159,29 @@ test "formula expressions and cached values survive a workbook round-trip" {
     }
 }
 
+test "boolean cells and cached formula booleans round-trip with t=\"b\"" {
+    let book = Workbook.new()
+    Workbook.add_sheet(mut book, "Bools")?
+    let cells: Vec<Vec<Cell>> = [
+        [
+            Cell { value: CellValue.Bool { value: true } },
+            Cell { value: CellValue.Bool { value: false } },
+            Cell { value: CellValue.Formula { expression: "TRUE()", result: .Some(FormulaResult.Bool { value: true }) } },
+            Cell { value: CellValue.Formula { expression: "FALSE()", result: .Some(FormulaResult.Bool { value: false }) } },
+        ],
+    ]
+    Workbook.replace_cells(mut book, "Bools", cells)?
+    let decoded = read(book.write().view_of())?
+    let out = Workbook.read_cells(decoded, "Bools")?
+    match out[0][0].value { CellValue.Bool { value } => assert value, _ => assert false }
+    match out[0][1].value { CellValue.Bool { value } => assert !value, _ => assert false }
+    match out[0][2].value { CellValue.Formula { result, .. } => assert result == .Some(FormulaResult.Bool { value: true }), _ => assert false }
+    match out[0][3].value { CellValue.Formula { result, .. } => assert result == .Some(FormulaResult.Bool { value: false }), _ => assert false }
+    let rows = Workbook.read_rows(decoded, "Bools")?
+    match rows[0][0] { CellValue.Bool { value } => assert value, _ => assert false }
+    match rows[0][1] { CellValue.Bool { value } => assert !value, _ => assert false }
+}
+
 test "row replacement retains input styles and their protection references" {
     provide { std.sys.Host } {
         let source = std.sys.Fs.read("tests/fixtures/workbooks/The_Kickoff_Tests.xlsx")?

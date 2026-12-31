@@ -20,10 +20,10 @@ test "giant session sweeps the full Big/Small combination grid" {
 }
 
 test "giant session loads Sic Bo dice rolls from a backup book" {
-    provide { std.sys.Host } {
-        let text = try { std.sys.Fs.read_text("tests/fixtures/data/betrplayr.json")? } catch { std.sys.IoError { .. } => std.sys.Fs.read_text("data/betrplayr.json")?, _ => ? }
-        let rolls = sicbo_rolls_from_backup(text)?
-        // Fixture may not contain a sicbo book; the loader must still succeed.
-        assert rolls.len() >= 0u64
-    }
+    let text = r#"{"v":1,"sites":[{"id":"shuff","name":"Shuff"}],"cur":{"site":"shuff","game":"sicbo"},"books":{"shuff:sicbo":{"cfg":{"n":5,"prog":"double","unit":1,"payout":1},"sessions":[{"id":"s1","start":1700000000000}],"entries":[{"t":1700000000000,"s":"s1","raw":[4,5,6],"cfg":{"n":5,"prog":"double","unit":1,"payout":1}},{"t":1700000001000,"s":"s1","raw":[1,2,3],"cfg":{"n":5,"prog":"double","unit":1,"payout":1}},{"t":1700000002000,"s":"s1","raw":[3,3,3],"cfg":{"n":5,"prog":"double","unit":1,"payout":1}}]}},"audioFeedback":false,"voiceEntry":false,"savedAt":1700000003000}"#
+    let rolls = sicbo_rolls_from_backup(text)?
+    assert rolls.len() == 3u64
+    assert rolls[0].dice[0] == 4u8 && rolls[0].dice[1] == 5u8 && rolls[0].dice[2] == 6u8
+    assert rolls[1].dice[0] == 1u8 && rolls[1].dice[1] == 2u8 && rolls[1].dice[2] == 3u8
+    assert rolls[2].dice[0] == 3u8 && rolls[2].dice[1] == 3u8 && rolls[2].dice[2] == 3u8
 }

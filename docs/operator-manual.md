@@ -7,7 +7,7 @@ Live betting workbench for Sic Bo, Teen Patti, The Kickoff, and Baccarat.
 1. Confirm prerequisites: `blood --version` reports `0.0.24`, `clang --version` is 16+,
    `wasm-ld` is on `PATH`, `chromium` (or `xdg-open`) exists, and `libreoffice --version`
    works if you need ODS workbooks.
-2. Build the Wasm UI (only needed after `apps/web` or `web/vendor/blood-ui` changes):
+2. Build the Wasm UI (only needed after `apps/web` or `libs/core` changes):
 
    ```sh
    bash scripts/build-web.sh
@@ -27,7 +27,7 @@ Live betting workbench for Sic Bo, Teen Patti, The Kickoff, and Baccarat.
    Manual start:
 
    ```sh
-   blood build betr.server --release -o target/betr-server
+   blood build betr.server.main --release -o target/betr-server
    ./target/betr-server --port=47615 --data-dir=data --results-dir="live results"
    ```
 
@@ -55,9 +55,9 @@ bash scripts/verify-workbook.sh
 ## Data and backups
 
 - Main data: `data/betrplayr.json`.
-- Pre-save backup: `data/backups/pre-save-<ts>.json`; daily backup:
+- Pre-save backup: `data/backups/pre-save-<ts>-<seq>.json`; daily backup:
   `data/backups/<YYYY-MM-DD>.json`.
-- Pre-import snapshot: `data/backups/pre-import-<ts>-<uuid>.json`.
+- Pre-import snapshot: `data/backups/pre-import-<ts>-<seq>.json`.
 - `POST /data` requires `If-Match`; missing header returns `428`, stale ETag returns `412`.
   Invalid JSON returns `400` and writes nothing.
 - Live results: `POST /session/end` with `{game, entries}` validates and syncs
@@ -70,7 +70,7 @@ bash scripts/verify-workbook.sh
 3. Copy it over `data/betrplayr.json`:
 
    ```sh
-   cp data/backups/pre-save-<ts>.json data/betrplayr.json
+   cp data/backups/pre-save-<ts>-<seq>.json data/betrplayr.json
    ```
 
 4. Restart with `bash scripts/run.sh` and reload the app window.
@@ -94,7 +94,7 @@ explicitly; ODS output is never silently skipped.
 ```sh
 bash scripts/install-launcher.sh
 systemctl --user daemon-reload
-systemctl --user enable --now betr-play-r.service
+systemctl --user enable --now betrplayr.service
 ```
 
 The unit runs `<repo>/target/betr-server --port=47615` and does not look up Node.

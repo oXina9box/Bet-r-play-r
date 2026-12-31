@@ -120,7 +120,7 @@ pub fn parse_round(text: str) -> Option<str> {
 }
 
 pub fn parse_sicbo_history(text: str) -> Option<ParsedHistory> {
-    let cleaned = text.trim().replace("\\t", " ").replace("\\n", " ").replace("\\r", " ")
+    let cleaned = text.trim().replace("\t", " ").replace("\n", " ").replace("\r", " ")
     while cleaned.contains("  ") { cleaned = cleaned.replace("  ", " ") }
     let words = cleaned.split(" ").filter(|x| !x.is_empty())
     if words.len() != 4u64 { return .None }

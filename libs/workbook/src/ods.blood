@@ -19,6 +19,26 @@ pub fn ods_to_xlsx(input: str, output_dir: str) -> str needs { std.sys.Process, 
     convert(input, output_dir, "xlsx")?
 }
 
+fn make_profile_dir() -> str needs { std.sys.Fs } fails { OdsError } {
+    let seq = 0u64
+    loop {
+        let candidate = "/tmp/betr-lo-p${seq}"
+        let taken = try { std.sys.Fs.exists(candidate)? } catch {
+            std.sys.IoError { .. } => fail OdsError.Io
+        }
+        if !taken {
+            try { std.sys.Fs.create_dir(candidate)? } catch {
+                std.sys.IoError { .. } => {
+                    seq += 1u64
+                    continue
+                }
+            }
+            return candidate
+        }
+        seq += 1u64
+    }
+}
+
 fn convert(input: str, output_dir: str, format: str) -> str needs { std.sys.Process, std.sys.Fs } fails { OdsError } {
     let pieces = input.split("/")
     let source_ext = if format == "ods" { ".xlsx" } else { ".ods" }
@@ -31,9 +51,24 @@ fn convert(input: str, output_dir: str, format: str) -> str needs { std.sys.Proc
     let stem = name[0..(name.len() - source_ext.len())]
     let target_ext = ".${format}"
     let output = "${output_dir}/${stem}${target_ext}"
+    let profile = make_profile_dir()?
+    defer {
+        let _cleaned = try { std.sys.Fs.remove_tree(profile)?; true } catch { std.sys.IoError { .. } => false }
+    }
     let cmd = std.sys.Command {
         program: "libreoffice",
-        args: ["--headless", "--convert-to", format.clone(), "--outdir", output_dir.clone(), input.clone()],
+        args: [
+            "-env:UserInstallation=file://${profile}",
+            "--headless",
+            "--nologo",
+            "--nodefault",
+            "--norestore",
+            "--convert-to",
+            format.clone(),
+            "--outdir",
+            output_dir.clone(),
+            input.clone(),
+        ],
         cwd: "",
         stdout: .Capture,
         stderr: .Capture,

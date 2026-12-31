@@ -2,24 +2,30 @@ namespace betr.analysis
 
 test "Kickoff baseline canonical continuous and session totals" {
     provide { std.sys.Host } {
-        let text = try { std.sys.Fs.read_text("tests/fixtures/data/betrplayr.json")? } catch { std.sys.IoError { .. } => std.sys.Fs.read_text("data/betrplayr.json")?, _ => ? }
-        let data = betr.core.decode(text)?
-        let book = data.books.get("shuff:kickoff") catch { NotFound { .. } => return }
+        let bytes = std.sys.Fs.read("tests/fixtures/workbooks/The_Kickoff_Tests.xlsx")?
+        let wb = betr.workbook.read(bytes.view_of())?
+        let table = betr.workbook.Workbook.read_rows(wb, "Results")?
         let rows = Vec.new<Colour>()
         let sessions = Vec.new<Vec<Colour>>()
         let indices = Map.new<str, u64>()
-        for session in book.sessions {
-            if sessions.len() == 7u64 { break }
-            indices.insert(session.id.clone(), sessions.len())
-            sessions.push(Vec.new<Colour>())
-        }
-        for entry in book.entries {
-            if indices.lookup(entry.s) is .Some(index) {
-                let outcome = betr.core.kickoff_outcome(entry.raw)
-                let colour = if outcome.tie { Colour.Draw } else if outcome.side is .Some(.A) { Colour.A } else { Colour.B }
-                rows.push(colour)
-                sessions[index].push(colour)
+        for i in 1u64..table.len() {
+            let row = table[i]
+            if row.len() < 4u64 { continue }
+            let session_id = match row[2] { .String { value } => value, _ => continue }
+            let outcome = match row[3] { .String { value } => value, _ => continue }
+            let colour = if outcome == "D" { Colour.Draw } else if outcome == "A" { Colour.A } else { Colour.B }
+            let index = match indices.lookup(session_id) {
+                .Some(idx) => idx
+                .None => {
+                    if sessions.len() == 7u64 { continue }
+                    let idx = sessions.len()
+                    indices.insert(session_id.clone(), idx)
+                    sessions.push(Vec.new<Colour>())
+                    idx
+                }
             }
+            rows.push(colour)
+            sessions[index].push(colour)
         }
         assert rows.len() == 223u64
         let counts = [0u64, 0u64, 0u64]

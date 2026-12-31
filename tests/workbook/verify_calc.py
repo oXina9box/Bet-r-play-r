@@ -2,7 +2,9 @@
 """Recalculate an isolated Calc document; inspect real values without GUI."""
 import argparse
 import json
+import os
 import pathlib
+import signal
 import subprocess
 import tempfile
 import time
@@ -25,19 +27,23 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(prefix='bet-calc-') as directory:
         pipe = 'bet_' + uuid.uuid4().hex
+        stderr_path = pathlib.Path(directory) / 'lo.stderr'
+        stderr_file = open(stderr_path, 'w+b')
         process = subprocess.Popen([
             'libreoffice', '-env:UserInstallation=' + pathlib.Path(directory).as_uri(),
             '--headless', '--nologo', '--nodefault', '--norestore',
             '--accept=pipe,name=' + pipe + ';urp;StarOffice.ServiceManager'],
-            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+            stdout=subprocess.DEVNULL, stderr=stderr_file, start_new_session=True)
         document = None
+        desktop = None
         try:
             local = uno.getComponentContext()
             resolver = local.ServiceManager.createInstanceWithContext('com.sun.star.bridge.UnoUrlResolver', local)
             remote = None
-            for _ in range(200):
+            for _ in range(400):
                 if process.poll() is not None:
-                    raise RuntimeError('LibreOffice stopped: ' + process.stderr.read().decode()[-1000:])
+                    stderr_file.flush()
+                    raise RuntimeError('LibreOffice stopped: ' + stderr_path.read_text(errors='replace')[-1000:])
                 try:
                     remote = resolver.resolve('uno:pipe,name=' + pipe + ';urp;StarOffice.ComponentContext')
                     break
@@ -125,13 +131,28 @@ def main():
             print('CALC_RECALCULATED ' + str(sum(len(s['errors']) for s in output.values() if isinstance(s, dict))) + ' errors')
         finally:
             if document is not None:
-                document.close(True)
-            process.terminate()
+                try:
+                    document.close(True)
+                except Exception:
+                    pass
+            if desktop is not None:
+                try:
+                    desktop.terminate()
+                except Exception:
+                    pass
+            try:
+                os.killpg(process.pid, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
-                process.kill()
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
                 process.wait()
+            stderr_file.close()
 
 
 if __name__ == '__main__':

@@ -58,6 +58,16 @@ const server = http.createServer((req, res) => {
     .pipe(res);
 });
 
+function findChromium() {
+  const env = process.env.CHROMIUM || process.env.BETR_CHROME;
+  if (env) return env;
+  try {
+    const pw = require('@playwright/test').chromium.executablePath();
+    if (fs.existsSync(pw)) return pw;
+  } catch {}
+  return ['/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/google-chrome']
+    .find(candidate => fs.existsSync(candidate)) || 'chromium';
+}
 (async () => {
   assert.equal(fs.existsSync(path.join(vendor, 'worker.min.js')), true);
   assert.equal(fs.existsSync(path.join(vendor, 'lang-data/eng.traineddata.gz')), true);
@@ -68,7 +78,7 @@ const server = http.createServer((req, res) => {
   await new Promise(resolve => portProbe.listen(0, '127.0.0.1', resolve));
   const debugPort = portProbe.address().port;
   await new Promise(resolve => portProbe.close(resolve));
-  const browser = spawn(process.env.CHROMIUM || 'chromium', [
+  const browser = spawn(findChromium(), [
     '--headless', '--no-sandbox', '--disable-gpu', '--disable-background-networking',
     '--disable-component-update', '--no-first-run', '--no-default-browser-check',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', `--user-data-dir=${profile}`,

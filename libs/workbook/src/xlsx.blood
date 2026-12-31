@@ -4,6 +4,7 @@ namespace betr.workbook
 @derive(Eq, Show)
 pub enum FormulaResult {
     Blank
+    Bool { value: bool }
     String { value: str }
     Number { value: f64 }
 }
@@ -11,6 +12,7 @@ pub enum FormulaResult {
 /// One spreadsheet value. Formula cells retain their expression and optional cached result.
 pub enum CellValue {
     Blank
+    Bool { value: bool }
     String { value: str }
     Number { value: f64 }
     Formula { expression: str, result: Option<FormulaResult> }
@@ -249,10 +251,10 @@ pub fn Workbook.read_cells(w: Workbook, name: str) -> Vec<Vec<Cell>> fails { zip
                             rows[row_num][col_num] = Cell { value: .Blank, style_id }
                         }
                     } else if token.named(buffer, "f") {
-                        in_formula = true
+                        if token.kind == .StartTag { in_formula = true }
                     } else if token.named(buffer, "v") || token.named(buffer, "t") {
                         if token.named(buffer, "v") { has_value = true }
-                        in_value = true
+                        if token.kind == .StartTag { in_value = true }
                     }
                 } else if token.kind == .Text && in_formula {
                     formula_text = "${formula_text}${xml.decode(token.content(buffer))}"
@@ -266,6 +268,8 @@ pub fn Workbook.read_cells(w: Workbook, name: str) -> Vec<Vec<Cell>> fails { zip
                         let value = if !formula_text.is_empty() {
                             let cached: Option<FormulaResult> = if !has_value { .None } else if cell_type == "str" {
                                 .Some(FormulaResult.String { value: cell_text.clone() })
+                            } else if cell_type == "b" {
+                                .Some(FormulaResult.Bool { value: parse_xml_bool(cell_text) })
                             } else if cell_text.is_empty() {
                                 .Some(.Blank)
                             } else {
@@ -277,6 +281,8 @@ pub fn Workbook.read_cells(w: Workbook, name: str) -> Vec<Vec<Cell>> fails { zip
                             CellValue.String { value: shared.get(index) ?? fail zip.Error.Malformed }
                         } else if cell_type == "inlineStr" || cell_type == "str" {
                             CellValue.String { value: cell_text.clone() }
+                        } else if cell_type == "b" {
+                            CellValue.Bool { value: parse_xml_bool(cell_text) }
                         } else if cell_text.is_empty() {
                             CellValue.Blank
                         } else {
@@ -325,7 +331,7 @@ pub fn Workbook.read_rows(w: Workbook, name: str) -> Vec<Vec<CellValue>> fails {
                         cell_type = if token.attr(buffer, "t") is .Some(t) { t.value(buffer) } else { "n" }
                         cell_text = ""
                     } else if token.named(buffer, "v") || token.named(buffer, "t") {
-                        in_value = true
+                        if token.kind == .StartTag { in_value = true }
                     }
                 } else if token.kind == .Text && in_value {
                     cell_text = "${cell_text}${xml.decode(token.content(buffer))}"
@@ -337,6 +343,8 @@ pub fn Workbook.read_rows(w: Workbook, name: str) -> Vec<Vec<CellValue>> fails {
                             CellValue.String { value: shared.get(index) ?? fail zip.Error.Malformed }
                         } else if cell_type == "inlineStr" || cell_type == "str" {
                             CellValue.String { value: cell_text.clone() }
+                        } else if cell_type == "b" {
+                            CellValue.Bool { value: parse_xml_bool(cell_text) }
                         } else if cell_text.is_empty() {
                             CellValue.Blank
                         } else {
@@ -594,16 +602,19 @@ fn sheet_xml(sheet: Sheet, rows: Vec<Vec<Cell>>) -> str fails { std.Malformed } 
             let style = if source.style_id is .Some(id) { " s=\"${id}\"" } else if sheet.header_style && r == 0u64 { " s=\"1\"" } else { "" }
             match source.value {
                 CellValue.Blank => if !style.is_empty() { out.push_str("<c r=\"${cell}\"${style}/>") },
+                CellValue.Bool { value } => out.push_str("<c r=\"${cell}\" t=\"b\"${style}><v>${if value { "1" } else { "0" }}</v></c>"),
                 CellValue.String { value } => out.push_str("<c r=\"${cell}\" t=\"inlineStr\"${style}><is><t xml:space=\"preserve\">${escape(value)}</t></is></c>"),
                 CellValue.Number { value } => out.push_str("<c r=\"${cell}\"${style}><v>${std.text.show(value)}</v></c>"),
                 CellValue.Formula { expression, result } => {
                     let cell_type = match result {
                         .Some(FormulaResult.String { .. }) => " t=\"str\""
+                        .Some(FormulaResult.Bool { .. }) => " t=\"b\""
                         _ => ""
                     }
                     out.push_str("<c r=\"${cell}\"${cell_type}${style}><f>${escape(expression)}</f>")
                     match result {
                         .Some(FormulaResult.Number { value }) => out.push_str("<v>${std.text.show(value)}</v>")
+                        .Some(FormulaResult.Bool { value }) => out.push_str("<v>${if value { "1" } else { "0" }}</v>")
                         .Some(FormulaResult.String { value }) => out.push_str("<v>${escape(value)}</v>")
                         .Some(.Blank) => out.push_str("<v></v>")
                         .None => {}
@@ -618,6 +629,10 @@ fn sheet_xml(sheet: Sheet, rows: Vec<Vec<Cell>>) -> str fails { std.Malformed } 
     if sheet.auto_filter is .Some(range) { out.push_str("<autoFilter ref=\"${escape(range)}\"/>") }
     out.push_str("</worksheet>")
     out.to_str()?
+}
+
+fn parse_xml_bool(text: str) -> bool {
+    text == "1" || text == "true" || text == "TRUE"
 }
 
 fn column_name(mut n: u64) -> str fails { std.Malformed } {

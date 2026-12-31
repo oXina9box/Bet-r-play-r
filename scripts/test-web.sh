@@ -7,8 +7,14 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 export PATH="$HOME/.blood/bin:$PATH"
 
 bash scripts/build-web.sh
+mkdir -p target
 blood build betr.server.main --release -o target/betr-server
 node tests/web/local-cutover.test.mjs
+
+if [ ! -d tests/web/node_modules/@playwright/test ]; then
+  echo "Run npm ci --prefix tests/web first" >&2
+  exit 1
+fi
 
 PORT_BASE="${BETR_PORT:-47699}"
 run_spec() {
@@ -29,7 +35,7 @@ run_spec() {
     kill "$pid" 2>/dev/null || true; rm -rf "$tmp"; return 1
   fi
   rc=0
-  (cd tests/web && BETR_URL="http://127.0.0.1:$port" npx playwright test "$spec") || rc=$?
+  (cd tests/web && BETR_URL="http://127.0.0.1:$port" npx --no-install playwright test "$spec") || rc=$?
   kill "$pid" 2>/dev/null || true
   wait "$pid" 2>/dev/null || true
   rm -rf "$tmp"

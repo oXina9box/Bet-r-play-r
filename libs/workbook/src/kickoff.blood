@@ -68,7 +68,7 @@ pub fn create_kickoff_workbook(template: [u8], rounds: Vec<KickoffRound>, source
             CellValue.Number { value: round.timestamp.to_f64() },
             CellValue.String { value: round.session.clone() },
             CellValue.String { value: round.outcome.clone() },
-            CellValue.String { value: if round.loss_all { "TRUE" } else { "FALSE" } },
+            CellValue.Bool { value: round.loss_all },
             CellValue.String { value: round.raw.clone() },
             CellValue.Number { value: round.round_id.to_f64() },
             CellValue.String { value: round.site.clone() },

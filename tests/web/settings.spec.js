@@ -1,7 +1,12 @@
 const { test, expect } = require('@playwright/test');
-const { readState, openApp, clickControl } = require('./helpers');
+const { readState, openApp, waitForSaveIdle, resetApp, clickControl } = require('./helpers');
 
 test.describe('Settings and data sheet', () => {
+  test.beforeEach(async ({ page }) => {
+    await openApp(page);
+    await resetApp(page);
+  });
+
   test('settings opens as an overlay sheet and closes with Escape', async ({ page }) => {
     await openApp(page);
     await clickControl(page, 'SETTINGS');
@@ -34,6 +39,7 @@ test.describe('Settings and data sheet', () => {
     const state = await readState(page);
     expect(state.settings.group).toBe(7);
     expect(state.settings.unit).toBe(2);
+    await waitForSaveIdle(page);
   });
 
   test('audio toggle and reset data actions work', async ({ page }) => {

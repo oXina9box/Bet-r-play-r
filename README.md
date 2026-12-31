@@ -41,8 +41,8 @@ flow.
 ## Recovery
 
 Runtime data lives in `data/betrplayr.json`. Pre-save backups are written to
-`data/backups/pre-save-<ts>.json` and daily backups to `data/backups/<YYYY-MM-DD>.json`.
-Pre-import snapshots are written to `data/backups/pre-import-<ts>-<uuid>.json`.
+`data/backups/pre-save-<ts>-<seq>.json` and daily backups to `data/backups/<YYYY-MM-DD>.json`.
+Pre-import snapshots are written to `data/backups/pre-import-<ts>-<seq>.json`.
 To recover, stop the server and copy a backup over `data/betrplayr.json`, then restart.
 Live-results backups live alongside `live results/` outputs.
 

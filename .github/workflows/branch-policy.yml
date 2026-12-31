@@ -23,4 +23,9 @@ jobs:
           ORIGIN: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           test "$ORIGIN" = "$GITHUB_REPOSITORY"
-          python3 scripts/policy.py "$SOURCE" "$TARGET" "$TITLE" "$BODY" "$BASE" "$HEAD"
+          git cat-file -e "$HEAD^{commit}" 2>/dev/null || git fetch --no-tags origin "$HEAD"
+          if [ -f scripts/policy.py ]; then
+            python3 scripts/policy.py "$SOURCE" "$TARGET" "$TITLE" "$BODY" "$BASE" "$HEAD"
+          else
+            git show "$HEAD:scripts/policy.py" | python3 - "$SOURCE" "$TARGET" "$TITLE" "$BODY" "$BASE" "$HEAD"
+          fi

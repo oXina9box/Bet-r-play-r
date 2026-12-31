@@ -15,10 +15,35 @@ async function readState(page) {
   });
 }
 
+async function waitForSaveIdle(page) {
+  await page.waitForFunction(() => {
+    const ui = window.__betr?.ui;
+    if (!ui) return false;
+    const ptr = ui.callExport('blood_alloc', 16384, 16);
+    try {
+      const n = ui.callExport('state_json', ptr, 16384);
+      if (!n) return false;
+      const state = JSON.parse(new TextDecoder().decode(new Uint8Array(ui.memory.buffer, ptr, n)));
+      return state.save?.loading === false && state.save?.saving === false;
+    } finally {
+      ui.callExport('blood_free', ptr, 16384);
+    }
+  }, null, { timeout: 10000 });
+}
+
 async function openApp(page) {
   await page.goto('/?test=1');
   await page.waitForFunction(() => !!window.__betr, null, { timeout: 15000 });
   await page.waitForFunction(() => document.querySelectorAll('#access button').length > 0, null, { timeout: 15000 });
+  await waitForSaveIdle(page);
+}
+
+async function resetApp(page) {
+  const before = await readState(page);
+  if (!before.settings.open) await clickControl(page, 'SETTINGS');
+  await clickControl(page, 'RESET');
+  await clickControl(page, 'CONFIRM RESET');
+  await waitForSaveIdle(page);
 }
 
 // The host routes pointer input through the surface canvas; the a11y mirror
@@ -46,4 +71,4 @@ async function emitEvent(page, op, payload) {
   }, { op, payload });
 }
 
-module.exports = { readState, openApp, clickControl, emitEvent };
+module.exports = { readState, openApp, waitForSaveIdle, resetApp, clickControl, emitEvent };

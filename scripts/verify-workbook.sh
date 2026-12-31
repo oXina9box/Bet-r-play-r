@@ -12,14 +12,16 @@ echo '== Kickoff Calc reconciliation =='
 node --test tests/workbook/kickoff-reconcile.test.js
 
 echo '== Betting workbook generate + Calc verify =='
+mkdir -p target
 blood build betr.workbook.cli.main --release -o target/betr-workbook
-TMP="$(mktemp -d /tmp/betr-workbook-XXXXXX)"
+TMP="$(mktemp -d "${TMPDIR:-/tmp}/betr-workbook-XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 cat > "$TMP/rounds.json" <<'JSON'
 [
  {"key":"r1","timestamp":1700000000000,"session":"s1","outcome":"A","loss_all":false,"raw":"[4,5,6]","round_id":1,"site":"shuff","source_index":1},
  {"key":"r2","timestamp":1700000001000,"session":"s1","outcome":"B","loss_all":false,"raw":"[1,2,3]","round_id":2,"site":"shuff","source_index":2},
- {"key":"r3","timestamp":1700000002000,"session":"s1","outcome":"D","loss_all":true,"raw":"[3,3,3]","round_id":3,"site":"shuff","source_index":3}
+ {"key":"r3","timestamp":1700000002000,"session":"s1","outcome":"D","loss_all":true,"raw":"[3,3,3]","round_id":3,"site":"shuff","source_index":3},
+ {"key":"r4","timestamp":1700000003000,"session":"s1","outcome":"D","loss_all":false,"raw":"[2,2,2]","round_id":4,"site":"shuff","source_index":4}
 ]
 JSON
 for game in sicbo teenpatti baccarat; do
