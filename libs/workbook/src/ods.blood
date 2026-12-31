@@ -20,23 +20,15 @@ pub fn ods_to_xlsx(input: str, output_dir: str) -> str needs { std.sys.Process, 
 }
 
 fn make_profile_dir() -> str needs { std.sys.Fs } fails { OdsError } {
-    let seq = 0u64
-    loop {
+    for seq in 0u64..64u64 {
         let candidate = "/tmp/betr-lo-p${seq}"
-        let taken = try { std.sys.Fs.exists(candidate)? } catch {
+        let created = try { std.sys.Fs.create_dir(candidate)?; true } catch {
+            std.sys.IoError { kind: .Exists, .. } => false
             std.sys.IoError { .. } => fail OdsError.Io
         }
-        if !taken {
-            try { std.sys.Fs.create_dir(candidate)? } catch {
-                std.sys.IoError { .. } => {
-                    seq += 1u64
-                    continue
-                }
-            }
-            return candidate
-        }
-        seq += 1u64
+        if created { return candidate }
     }
+    fail OdsError.Io
 }
 
 fn convert(input: str, output_dir: str, format: str) -> str needs { std.sys.Process, std.sys.Fs } fails { OdsError } {

@@ -105,6 +105,18 @@ fn ensure_parent(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     }
 }
 
+fn make_verify_dir(base: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    for attempt in 0u64..32u64 {
+        let candidate = "${base}/betr-verify-${std.time.wall_ns()}-${attempt}"
+        let created = try { std.sys.Fs.create_dir(candidate)?; true } catch {
+            std.sys.IoError { kind: .Exists, .. } => false
+            _ => ?
+        }
+        if created { return candidate }
+    }
+    fail std.sys.IoError { kind: .Exists, path: base.clone() }
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad, zip.Error, xml.Error, std.Overflow, betr.workbook.OdsError } {
     let args = std.os.args()
     let opts = parse(args)?
@@ -116,8 +128,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Proc
     if opts.command == "verify:tests" {
         let .Some(output) = opts.output else { std.sys.Stdio.write_out(std.bytes.of_str(USAGE).view_of())?; return 2u8 }
         let base = std.sys.temp_dir()
-        let dir = "${base}/betr-verify-${std.time.wall_ns()}"
-        std.sys.Fs.make_dir_all(dir)?
+        let dir = make_verify_dir(base)?
         defer {
             let _cleaned = try { std.sys.Fs.remove_tree(dir)?; true } catch { std.sys.IoError { .. } => false }
         }
@@ -158,6 +169,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Proc
         let template_bytes = std.sys.Fs.read(template)?
         let label = opts.source.unwrap_or(opts.rounds_path.clone() ?? "history")
         let output = betr.workbook.create_kickoff_workbook(template_bytes.view_of(), rounds, label)?
+        ensure_parent(output_file)?
         std.sys.Fs.write(output_file, output)?
         std.sys.Stdio.write_out(std.bytes.of_str("Kickoff workbook written from V4 template. Spreadsheet recalculation is required for updated formula results.\n").view_of())?
         return 0u8

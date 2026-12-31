@@ -21,7 +21,7 @@ export HOME="$tmp/home" SYSTEMCTL_LOG="$tmp/systemctl.log" PATH="$tmp/bin:$PATH"
 unit="$HOME/.config/systemd/user/betrplayr.service"
 desktop="$HOME/.local/share/applications/Bet-R Play-R.desktop"
 [[ -f "$unit" && -f "$desktop" && -f "$HOME/.local/share/applications/icons/Bet-R Play-R.png" ]]
-grep -F "WorkingDirectory=\"$repo\"" "$unit" >/dev/null
+grep -F "WorkingDirectory=$repo" "$unit" >/dev/null
 grep -F "ExecStart=\"$repo/target/betr-server\" --port=47615" "$unit" >/dev/null
 grep -F "Exec=\"$repo/scripts/run.sh\"" "$desktop" >/dev/null
 [[ "$(cat "$SYSTEMCTL_LOG")" == '--user daemon-reload' ]]

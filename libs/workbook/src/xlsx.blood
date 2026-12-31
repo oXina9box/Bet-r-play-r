@@ -268,10 +268,10 @@ pub fn Workbook.read_cells(w: Workbook, name: str) -> Vec<Vec<Cell>> fails { zip
                         let value = if !formula_text.is_empty() {
                             let cached: Option<FormulaResult> = if !has_value { .None } else if cell_type == "str" {
                                 .Some(FormulaResult.String { value: cell_text.clone() })
-                            } else if cell_type == "b" {
-                                .Some(FormulaResult.Bool { value: parse_xml_bool(cell_text) })
                             } else if cell_text.is_empty() {
                                 .Some(.Blank)
+                            } else if cell_type == "b" {
+                                .Some(FormulaResult.Bool { value: parse_xml_bool(cell_text)? })
                             } else {
                                 .Some(FormulaResult.Number { value: std.num.parse_f64(cell_text)? })
                             }
@@ -281,10 +281,10 @@ pub fn Workbook.read_cells(w: Workbook, name: str) -> Vec<Vec<Cell>> fails { zip
                             CellValue.String { value: shared.get(index) ?? fail zip.Error.Malformed }
                         } else if cell_type == "inlineStr" || cell_type == "str" {
                             CellValue.String { value: cell_text.clone() }
-                        } else if cell_type == "b" {
-                            CellValue.Bool { value: parse_xml_bool(cell_text) }
                         } else if cell_text.is_empty() {
                             CellValue.Blank
+                        } else if cell_type == "b" {
+                            CellValue.Bool { value: parse_xml_bool(cell_text)? }
                         } else {
                             CellValue.Number { value: std.num.parse_f64(cell_text)? }
                         }
@@ -343,10 +343,10 @@ pub fn Workbook.read_rows(w: Workbook, name: str) -> Vec<Vec<CellValue>> fails {
                             CellValue.String { value: shared.get(index) ?? fail zip.Error.Malformed }
                         } else if cell_type == "inlineStr" || cell_type == "str" {
                             CellValue.String { value: cell_text.clone() }
-                        } else if cell_type == "b" {
-                            CellValue.Bool { value: parse_xml_bool(cell_text) }
                         } else if cell_text.is_empty() {
                             CellValue.Blank
+                        } else if cell_type == "b" {
+                            CellValue.Bool { value: parse_xml_bool(cell_text)? }
                         } else {
                             CellValue.Number { value: std.num.parse_f64(cell_text)? }
                         }
@@ -631,8 +631,10 @@ fn sheet_xml(sheet: Sheet, rows: Vec<Vec<Cell>>) -> str fails { std.Malformed } 
     out.to_str()?
 }
 
-fn parse_xml_bool(text: str) -> bool {
-    text == "1" || text == "true" || text == "TRUE"
+fn parse_xml_bool(text: str) -> bool fails { zip.Error } {
+    if text == "1" || text == "true" || text == "TRUE" { true }
+    else if text == "0" || text == "false" || text == "FALSE" { false }
+    else { fail zip.Error.Malformed }
 }
 
 fn column_name(mut n: u64) -> str fails { std.Malformed } {

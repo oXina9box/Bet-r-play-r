@@ -20,7 +20,7 @@ jobs:
       - name: Install Blood 0.0.24
         run: |
           tmp="$(mktemp)"
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$tmp"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/f76d02f3f5ce955b3d0a3065fe2090263e2f6af7/tools/install/install.sh -o "$tmp"
           sh "$tmp" --version 0.0.24
           rm -f "$tmp"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
@@ -41,7 +41,7 @@ jobs:
       - name: Install Blood 0.0.24
         run: |
           tmp="$(mktemp)"
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$tmp"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/f76d02f3f5ce955b3d0a3065fe2090263e2f6af7/tools/install/install.sh -o "$tmp"
           sh "$tmp" --version 0.0.24
           rm -f "$tmp"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
@@ -67,7 +67,7 @@ jobs:
       - name: Install Blood 0.0.24
         run: |
           tmp="$(mktemp)"
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$tmp"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/f76d02f3f5ce955b3d0a3065fe2090263e2f6af7/tools/install/install.sh -o "$tmp"
           sh "$tmp" --version 0.0.24
           rm -f "$tmp"
           echo "$HOME/.blood/bin" >> "$GITHUB_PATH"

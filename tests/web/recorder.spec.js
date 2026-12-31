@@ -36,6 +36,7 @@ test.describe('Visual recorder sheet', () => {
       let state;
       try {
         const n = ui.callExport('state_json', p2, 16384);
+        if (!n) throw new Error('state_json returned no bytes');
         state = JSON.parse(new TextDecoder().decode(new Uint8Array(ui.memory.buffer, p2, n)));
       } finally { ui.callExport('blood_free', p2, 16384); }
       const p3 = ui.allocBytes(new Uint8Array(65536));
