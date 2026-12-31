@@ -16,7 +16,7 @@ printf '%s\n' "$*" >>"$SYSTEMCTL_LOG"
 [[ "$*" == '--user daemon-reload' ]]
 MOCK
 chmod +x "$tmp/bin/systemctl"
-export HOME="$tmp/home" SYSTEMCTL_LOG="$tmp/systemctl.log" PATH="$tmp/bin:$PATH"
+export HOME="$tmp/home" XDG_CONFIG_HOME="$tmp/home/.config" XDG_DATA_HOME="$tmp/home/.local/share" SYSTEMCTL_LOG="$tmp/systemctl.log" PATH="$tmp/bin:$PATH"
 "$repo/scripts/install-launcher.sh"
 unit="$HOME/.config/systemd/user/betrplayr.service"
 desktop="$HOME/.local/share/applications/Bet-R Play-R.desktop"

@@ -129,8 +129,14 @@ function findChromium() {
     console.log(`ocr-offline.test.js: local browser recognized text; ${requests.length} same-origin requests`);
   } finally {
     socket.close();
-    browser.kill('SIGTERM');
+    if (browser.exitCode === null && browser.signalCode === null) {
+      await new Promise(resolve => {
+        const timer = setTimeout(() => { browser.kill('SIGKILL'); }, 3000);
+        browser.once('exit', () => { clearTimeout(timer); resolve(); });
+        browser.kill('SIGTERM');
+      });
+    }
     server.close();
-    fs.rmSync(profile, { recursive: true, force: true });
+    fs.rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 })().catch(error => { console.error(error); process.exitCode = 1; server.close(); });
