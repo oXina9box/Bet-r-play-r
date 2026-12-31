@@ -1,9 +1,29 @@
-data/
-
-.unlazy/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+.obsidian/workspace*.json
+.obsidian/plugins/
+.obsidian/themes/
+.obsidian/cache/
 node_modules/
+.venv/
+__pycache__/
+dist/
+build/
+data/
+target/
+web/surface.wasm
+.unlazy/
 .directory
 .code-review-graph/
 Betting_Bankroll_Sprint_Tracker.*
 live results/
 .omp/
+
+# Playwright artifacts
+tests/web/test-results/
+tests/web/playwright-report/
+
+archive/

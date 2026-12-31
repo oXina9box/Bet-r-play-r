@@ -1,0 +1,82 @@
+namespace betr.analysis
+
+@derive(Copy, Eq)
+pub enum Colour { A, B, Draw }
+
+@derive(Copy)
+pub struct BaselineResult {
+    pub net_tenths: i64 = 0i64
+    pub min_bankroll_tenths: i64 = 1000i64
+    pub max_drawdown_tenths: i64 = 0i64
+    pub wagered: u64 = 0u64
+    pub wins: u64 = 0u64
+    pub busts: u64 = 0u64
+    pub wrapped: bool = false
+    pub incomplete: bool = false
+}
+
+// The legacy baseline has its own five-step bankroll rule and completes only
+// an already-active set after the input ends; it is not a generic engine run.
+pub fn kickoff_baseline(rows: [Colour], start: u64) -> BaselineResult {
+    let result = BaselineResult {}
+    let base = Vec.new<Colour>()
+    let colours = Vec.new<Colour>()
+    let state: u8 = 0u8
+    let factor = Colour.A
+    let step: u64 = 0u64
+    let i = start
+    let wrapped_count: u64 = 0u64
+    let balance: i64 = 1000i64
+    let peak: i64 = 1000i64
+    let stakes = [1u64, 2u64, 4u64, 8u64, 16u64]
+    while true {
+        if i >= rows.len() {
+            if !result.wrapped && state == 2u8 && rows.len() > 0u64 {
+                result.wrapped = true
+                i = 0u64
+            } else { break }
+        }
+        if result.wrapped {
+            wrapped_count += 1u64
+            if wrapped_count > rows.len() { result.incomplete = true; break }
+        }
+        let outcome = rows[i]
+        if state == 0u8 {
+            if outcome != .Draw {
+                base.push(outcome)
+                if base.len() == 6u64 { state = 1u8 }
+            }
+        } else if state == 1u8 {
+            if outcome != .Draw {
+                factor = outcome
+                colours.clear()
+                colours.push(outcome)
+                step = 0u64
+                state = 2u8
+            }
+        } else {
+            let stake = stakes[step]
+            if balance < stake.to_i64() * 10i64 { result.incomplete = true; break }
+            let repeat = if base[step + 1u64] == base[0u64] { factor } else if factor == .A { Colour.B } else { Colour.A }
+            let bet = if repeat == .A { Colour.B } else { Colour.A }
+            let won = outcome == bet
+            balance += if won { stake.to_i64() * 13i64 } else { 0i64 - stake.to_i64() * 10i64 }
+            result.wagered += stake
+            if balance < result.min_bankroll_tenths { result.min_bankroll_tenths = balance }
+            if balance > peak { peak = balance }
+            if peak - balance > result.max_drawdown_tenths { result.max_drawdown_tenths = peak - balance }
+            if outcome != .Draw { colours.push(outcome) }
+            step += 1u64
+            if won || step == 5u64 {
+                if won { result.wins += 1u64 } else { result.busts += 1u64 }
+                for colour in colours { base.push(colour) }
+                base = base.slice(base.len() - 6u64, base.len())
+                if result.wrapped { break }
+                state = 1u8
+            }
+        }
+        i += 1u64
+    }
+    result.net_tenths = balance - 1000i64
+    result
+}

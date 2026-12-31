@@ -1,0 +1,907 @@
+namespace betr.core
+
+priv fn bad_at(c: std.json.Cursor, expected: str) -> std.json.Bad {
+    std.json.Bad { at: c.offset(), expected: expected.clone(), found: .Other }
+}
+
+priv fn as_u8(c: std.json.Cursor) -> u8 fails { std.json.Bad } {
+    let x = c.as_f64()?
+    if !std.f64.is_finite(x) || x != std.f64.trunc(x) || x < 0.0 || x > 255.0 {
+        fail bad_at(c, "u8")
+    }
+    x.to_u8()
+}
+
+priv fn as_safe_u64(c: std.json.Cursor) -> u64 fails { std.json.Bad } {
+    let x = c.as_f64()?
+    if !std.f64.is_finite(x) || x != std.f64.trunc(x) || x < 0.0 || x > 9007199254740991.0 {
+        fail bad_at(c, "safe integer")
+    }
+    x.to_u64()
+}
+
+priv fn as_stamp(c: std.json.Cursor) -> f64 fails { std.json.Bad } {
+    let x = c.as_f64()?
+    if !is_stamp(x) { fail bad_at(c, "timestamp") }
+    x
+}
+
+priv fn decode_game(c: std.json.Cursor) -> GameId fails { std.json.Bad } {
+    let s = c.as_str()?
+    if s == "sicbo" { .SicBo }
+    else if s == "teenpatti" { .TeenPatti }
+    else if s == "baccarat" { .Baccarat }
+    else if s == "kickoff" { .Kickoff }
+    else { fail bad_at(c, "game") }
+}
+
+priv fn decode_prog(c: std.json.Cursor) -> Progression fails { std.json.Bad } {
+    let s = c.as_str()?
+    if s == "double" { .Double }
+    else if s == "plusone" { .PlusOne }
+    else if s == "fib" { .Fib }
+    else if s == "fib_ladder" { .FibLadder }
+    else if s == "fib_climber" { .FibClimber }
+    else { fail bad_at(c, "progression") }
+}
+
+priv fn decode_entry_mode(c: std.json.Cursor) -> EntryMode fails { std.json.Bad } {
+    let s = c.as_str()?
+    if s == "cards" { .Cards }
+    else if s == "quick" { .Quick }
+    else { fail bad_at(c, "entryMode") }
+}
+
+priv fn decode_result_side(c: std.json.Cursor) -> ResultSide fails { std.json.Bad } {
+    let s = c.as_str()?
+    if s == "A" { .A }
+    else if s == "B" { .B }
+    else if s == "T" { .Tie }
+    else { fail bad_at(c, "side") }
+}
+
+priv fn decode_sites(c: std.json.Cursor) -> Vec<Site> fails { std.json.Bad } {
+    let out = Vec.new<Site>()
+    let it = c
+    while true {
+        let next = it.next_elem()?
+        let .Some(el) = next else { break }
+        let id: Option<str> = .None
+        let name: Option<str> = .None
+        let fit = el
+        while true {
+            let fnext = fit.next_field()?
+            let .Some(f) = fnext else { break }
+            let key = f.key_str()?
+            if key == "id" {
+                if id is .Some(_) { fail bad_at(f.value, "duplicate id") }
+                id = .Some(f.value.as_str()?)
+            } else if key == "name" {
+                if name is .Some(_) { fail bad_at(f.value, "duplicate name") }
+                name = .Some(f.value.as_str()?)
+            } else {
+                fail bad_at(f.value, "site key")
+            }
+        }
+        let .Some(site_id) = id else { fail bad_at(el, "id") }
+        let .Some(site_name) = name else { fail bad_at(el, "name") }
+        out.push(Site { id: site_id, name: site_name })
+    }
+    out
+}
+
+priv fn decode_cur(c: std.json.Cursor) -> Cur fails { std.json.Bad } {
+    let site: Option<str> = .None
+    let game: Option<GameId> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "site" {
+            if site is .Some(_) { fail bad_at(f.value, "duplicate site") }
+            site = .Some(f.value.as_str()?)
+        } else if key == "game" {
+            if game is .Some(_) { fail bad_at(f.value, "duplicate game") }
+            game = .Some(decode_game(f.value)?)
+        } else {
+            fail bad_at(f.value, "cur key")
+        }
+    }
+    let .Some(site_id) = site else { fail bad_at(c, "site") }
+    let .Some(game_id) = game else { fail bad_at(c, "game") }
+    Cur { site: site_id, game: game_id }
+}
+
+priv fn decode_config(c: std.json.Cursor, default_wait_win: u8) -> Config fails { std.json.Bad } {
+    let n: Option<u8> = .None
+    let prog: Option<Progression> = .None
+    let unit: Option<f64> = .None
+    let payout: Option<f64> = .None
+    let wait_bust: Option<u8> = .None
+    let wait_win: Option<u8> = .None
+    let wait_bet: Option<u8> = .None
+    let recovery: Option<u8> = .None
+    let fib_drop: Option<u8> = .None
+    let fib_bank: Option<u8> = .None
+    let entry_mode: Option<EntryMode> = .None
+    let target_profit: Option<f64> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "n" {
+            if n is .Some(_) { fail bad_at(f.value, "duplicate n") }
+            n = .Some(as_u8(f.value)?)
+        } else if key == "prog" {
+            if prog is .Some(_) { fail bad_at(f.value, "duplicate prog") }
+            prog = .Some(decode_prog(f.value)?)
+        } else if key == "unit" {
+            if unit is .Some(_) { fail bad_at(f.value, "duplicate unit") }
+            unit = .Some(f.value.as_f64()?)
+        } else if key == "payout" {
+            if payout is .Some(_) { fail bad_at(f.value, "duplicate payout") }
+            payout = .Some(f.value.as_f64()?)
+        } else if key == "waitBust" {
+            if wait_bust is .Some(_) { fail bad_at(f.value, "duplicate waitBust") }
+            wait_bust = .Some(as_u8(f.value)?)
+        } else if key == "waitWin" {
+            if wait_win is .Some(_) { fail bad_at(f.value, "duplicate waitWin") }
+            wait_win = .Some(as_u8(f.value)?)
+        } else if key == "waitBet" {
+            if wait_bet is .Some(_) { fail bad_at(f.value, "duplicate waitBet") }
+            wait_bet = .Some(as_u8(f.value)?)
+        } else if key == "recovery" {
+            if recovery is .Some(_) { fail bad_at(f.value, "duplicate recovery") }
+            recovery = .Some(as_u8(f.value)?)
+        } else if key == "fibDrop" {
+            if fib_drop is .Some(_) { fail bad_at(f.value, "duplicate fibDrop") }
+            fib_drop = .Some(as_u8(f.value)?)
+        } else if key == "fibBank" {
+            if fib_bank is .Some(_) { fail bad_at(f.value, "duplicate fibBank") }
+            fib_bank = .Some(as_u8(f.value)?)
+        } else if key == "entryMode" {
+            if entry_mode is .Some(_) { fail bad_at(f.value, "duplicate entryMode") }
+            entry_mode = .Some(decode_entry_mode(f.value)?)
+        } else if key == "targetProfit" {
+            if target_profit is .Some(_) { fail bad_at(f.value, "duplicate targetProfit") }
+            target_profit = .Some(f.value.as_f64()?)
+        } else {
+            fail bad_at(f.value, "config key")
+        }
+    }
+    let .Some(cfg_n) = n else { fail bad_at(c, "n") }
+    let .Some(cfg_prog) = prog else { fail bad_at(c, "prog") }
+    let .Some(cfg_unit) = unit else { fail bad_at(c, "unit") }
+    let .Some(cfg_payout) = payout else { fail bad_at(c, "payout") }
+    let cfg_wait_bust: u8 = if wait_bust is .Some(v) { v } else { 0u8 }
+    let cfg_wait_win: u8 = if wait_win is .Some(v) { v } else { default_wait_win }
+    let cfg_wait_bet: u8 = if wait_bet is .Some(v) { v } else { 0u8 }
+    let cfg_recovery: u8 = if recovery is .Some(v) { v } else { 0u8 }
+    let cfg_fib_drop: u8 = if fib_drop is .Some(v) { v } else if cfg_prog == .FibClimber { 1u8 } else { 2u8 }
+    Config {
+        n: cfg_n
+        prog: cfg_prog
+        unit: cfg_unit
+        payout: cfg_payout
+        wait_bust: cfg_wait_bust
+        wait_win: cfg_wait_win
+        wait_bet: cfg_wait_bet
+        recovery: cfg_recovery
+        fib_drop: cfg_fib_drop
+        fib_bank: fib_bank
+        entry_mode: entry_mode
+        target_profit: target_profit
+    }
+}
+
+priv fn decode_screen(c: std.json.Cursor) -> ScreenEntry fails { std.json.Bad } {
+    let round: Option<str> = .None
+    let captured_at: Option<f64> = .None
+    let confidence: Option<f64> = .None
+    let result: Option<str> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "round" {
+            if round is .Some(_) { fail bad_at(f.value, "duplicate round") }
+            round = .Some(f.value.as_str()?)
+        } else if key == "capturedAt" {
+            if captured_at is .Some(_) { fail bad_at(f.value, "duplicate capturedAt") }
+            captured_at = .Some(as_stamp(f.value)?)
+        } else if key == "confidence" {
+            if confidence is .Some(_) { fail bad_at(f.value, "duplicate confidence") }
+            confidence = .Some(f.value.as_f64()?)
+        } else if key == "result" {
+            if result is .Some(_) { fail bad_at(f.value, "duplicate result") }
+            result = .Some(f.value.as_str()?)
+        } else {
+            fail bad_at(f.value, "screen key")
+        }
+    }
+    let .Some(s_round) = round else { fail bad_at(c, "round") }
+    let .Some(s_captured) = captured_at else { fail bad_at(c, "capturedAt") }
+    let .Some(s_conf) = confidence else { fail bad_at(c, "confidence") }
+    let .Some(s_result) = result else { fail bad_at(c, "result") }
+    ScreenEntry { round: s_round, captured_at: s_captured, confidence: s_conf, result: s_result }
+}
+
+priv fn decode_wager(c: std.json.Cursor) -> Wager fails { std.json.Bad } {
+    let status: Option<str> = .None
+    let currency: Option<str> = .None
+    let bets: Option<Vec<WagerBet>> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "status" {
+            if status is .Some(_) { fail bad_at(f.value, "duplicate status") }
+            status = .Some(f.value.as_str()?)
+        } else if key == "currency" {
+            if currency is .Some(_) { fail bad_at(f.value, "duplicate currency") }
+            currency = .Some(f.value.as_str()?)
+        } else if key == "bets" {
+            if bets is .Some(_) { fail bad_at(f.value, "duplicate bets") }
+            let out = Vec.new<WagerBet>()
+            let bit = f.value
+            while true {
+                let bnext = bit.next_elem()?
+                let .Some(el) = bnext else { break }
+                let market: Option<str> = .None
+                let amount: Option<f64> = .None
+                let fit = el
+                while true {
+                    let fnext = fit.next_field()?
+                    let .Some(bf) = fnext else { break }
+                    let bkey = bf.key_str()?
+                    if bkey == "market" {
+                        if market is .Some(_) { fail bad_at(bf.value, "duplicate market") }
+                        market = .Some(bf.value.as_str()?)
+                    } else if bkey == "amount" {
+                        if amount is .Some(_) { fail bad_at(bf.value, "duplicate amount") }
+                        amount = .Some(bf.value.as_f64()?)
+                    } else {
+                        fail bad_at(bf.value, "bet key")
+                    }
+                }
+                let .Some(bet_market) = market else { fail bad_at(el, "market") }
+                let .Some(bet_amount) = amount else { fail bad_at(el, "amount") }
+                out.push(WagerBet { market: bet_market, amount: bet_amount })
+            }
+            bets = .Some(out)
+        } else {
+            fail bad_at(f.value, "wager key")
+        }
+    }
+    let .Some(w_status) = status else { fail bad_at(c, "status") }
+    if w_status == "unknown" {
+        if currency is .Some(_) || bets is .Some(_) { fail bad_at(c, "unknown wager fields") }
+        return .Unknown
+    }
+    if w_status != "observed" { fail bad_at(c, "wager status") }
+    let .Some(w_currency) = currency else { fail bad_at(c, "currency") }
+    let .Some(w_bets) = bets else { fail bad_at(c, "bets") }
+    Wager.Observed { currency: w_currency, bets: w_bets }
+}
+
+priv fn decode_raw(c: std.json.Cursor, game: GameId) -> Raw fails { std.json.Bad } {
+    let kind = c.kind()?
+    if kind == .Array {
+        let dice = Vec.new<u8>()
+        let it = c
+        while true {
+            let next = it.next_elem()?
+            let .Some(el) = next else { break }
+            dice.push(as_u8(el)?)
+        }
+        return Raw.Dice(dice)
+    }
+    if kind != .Object { fail bad_at(c, "raw") }
+    let cards: Option<Vec<str>> = .None
+    let order: Option<CardOrder> = .None
+    let w: Option<ResultSide> = .None
+    let total: Option<u8> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "c" {
+            if cards is .Some(_) { fail bad_at(f.value, "duplicate c") }
+            let out = Vec.new<str>()
+            let cit = f.value
+            while true {
+                let cnext = cit.next_elem()?
+                let .Some(el) = cnext else { break }
+                out.push(el.as_str()?)
+            }
+            cards = .Some(out)
+        } else if key == "order" {
+            if order is .Some(_) { fail bad_at(f.value, "duplicate order") }
+            let os = f.value.as_str()?
+            if os != "alternating" { fail bad_at(f.value, "order") }
+            order = .Some(.Alternating)
+        } else if key == "w" {
+            if w is .Some(_) { fail bad_at(f.value, "duplicate w") }
+            w = .Some(decode_result_side(f.value)?)
+        } else if key == "total" {
+            if total is .Some(_) { fail bad_at(f.value, "duplicate total") }
+            if game == .SicBo {
+                total = .Some(as_u8(f.value)?)
+            } else {
+                f.value.skip_value()?
+            }
+        } else {
+            fail bad_at(f.value, "raw key")
+        }
+    }
+    if w is .Some(side) {
+        if cards is .Some(_) { fail bad_at(c, "mixed raw") }
+        if game == .SicBo && total is .Some(t) {
+            return Raw.SicBoWinner { w: side, total: t }
+        }
+        return Raw.Winner(side)
+    }
+    let .Some(raw_cards) = cards else { fail bad_at(c, "raw") }
+    let raw_order: CardOrder = if order is .Some(o) { o } else { .Grouped }
+    Raw.Cards { cards: raw_cards, order: raw_order }
+}
+
+priv fn decode_missed_roll(c: std.json.Cursor) -> MissedRoll fails { std.json.Bad } {
+    let id: Option<str> = .None
+    let detected: Option<u64> = .None
+    let prompt: Option<u64> = .None
+    let deadline: Option<u64> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "id" {
+            if id is .Some(_) { fail bad_at(f.value, "duplicate id") }
+            id = .Some(f.value.as_str()?)
+        } else if key == "detectedAt" {
+            if detected is .Some(_) { fail bad_at(f.value, "duplicate detectedAt") }
+            detected = .Some(as_safe_u64(f.value)?)
+        } else if key == "promptAt" {
+            if prompt is .Some(_) { fail bad_at(f.value, "duplicate promptAt") }
+            prompt = .Some(as_safe_u64(f.value)?)
+        } else if key == "deadline" {
+            if deadline is .Some(_) { fail bad_at(f.value, "duplicate deadline") }
+            deadline = .Some(as_safe_u64(f.value)?)
+        } else {
+            fail bad_at(f.value, "missedRoll key")
+        }
+    }
+    let .Some(m_id) = id else { fail bad_at(c, "id") }
+    let .Some(m_detected) = detected else { fail bad_at(c, "detectedAt") }
+    let .Some(m_prompt) = prompt else { fail bad_at(c, "promptAt") }
+    let .Some(m_deadline) = deadline else { fail bad_at(c, "deadline") }
+    MissedRoll { id: m_id, detected_at: m_detected, prompt_at: m_prompt, deadline: m_deadline }
+}
+
+priv fn decode_session(c: std.json.Cursor) -> Session fails { std.json.Bad } {
+    let id: Option<str> = .None
+    let start: Option<f64> = .None
+    let ended_at: Option<f64> = .None
+    let end_reason: Option<str> = .None
+    let missed: Option<MissedRoll> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "id" {
+            if id is .Some(_) { fail bad_at(f.value, "duplicate id") }
+            id = .Some(f.value.as_str()?)
+        } else if key == "start" {
+            if start is .Some(_) { fail bad_at(f.value, "duplicate start") }
+            start = .Some(as_stamp(f.value)?)
+        } else if key == "endedAt" {
+            if ended_at is .Some(_) { fail bad_at(f.value, "duplicate endedAt") }
+            ended_at = .Some(as_stamp(f.value)?)
+        } else if key == "endReason" {
+            if end_reason is .Some(_) { fail bad_at(f.value, "duplicate endReason") }
+            end_reason = .Some(f.value.as_str()?)
+        } else if key == "missedRoll" {
+            if missed is .Some(_) { fail bad_at(f.value, "duplicate missedRoll") }
+            missed = .Some(decode_missed_roll(f.value)?)
+        } else {
+            fail bad_at(f.value, "session key")
+        }
+    }
+    let .Some(s_id) = id else { fail bad_at(c, "id") }
+    let .Some(s_start) = start else { fail bad_at(c, "start") }
+    Session { id: s_id, start: s_start, ended_at: ended_at, end_reason: end_reason, missed_roll: missed }
+}
+
+priv fn decode_entry(c: std.json.Cursor, game: GameId) -> Entry fails { std.json.Bad } {
+    let t: Option<f64> = .None
+    let s: Option<str> = .None
+    let raw: Option<Raw> = .None
+    let cfg: Option<Config> = .None
+    let nb: Option<bool> = .None
+    let screen: Option<ScreenEntry> = .None
+    let wager: Option<Wager> = .None
+    let score_hit: Option<bool> = .None
+    let manual: Option<f64> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "t" {
+            if t is .Some(_) { fail bad_at(f.value, "duplicate t") }
+            t = .Some(as_stamp(f.value)?)
+        } else if key == "s" {
+            if s is .Some(_) { fail bad_at(f.value, "duplicate s") }
+            s = .Some(f.value.as_str()?)
+        } else if key == "raw" {
+            if raw is .Some(_) { fail bad_at(f.value, "duplicate raw") }
+            raw = .Some(decode_raw(f.value, game)?)
+        } else if key == "cfg" {
+            if cfg is .Some(_) { fail bad_at(f.value, "duplicate cfg") }
+            cfg = .Some(decode_config(f.value, 0u8)?)
+        } else if key == "nb" {
+            if nb is .Some(_) { fail bad_at(f.value, "duplicate nb") }
+            nb = .Some(f.value.as_bool()?)
+        } else if key == "screen" {
+            if screen is .Some(_) { fail bad_at(f.value, "duplicate screen") }
+            screen = .Some(decode_screen(f.value)?)
+        } else if key == "wager" {
+            if wager is .Some(_) { fail bad_at(f.value, "duplicate wager") }
+            wager = .Some(decode_wager(f.value)?)
+        } else if key == "scoreHit" {
+            if score_hit is .Some(_) { fail bad_at(f.value, "duplicate scoreHit") }
+            score_hit = .Some(f.value.as_bool()?)
+        } else if key == "manualAmount" {
+            if manual is .Some(_) { fail bad_at(f.value, "duplicate manualAmount") }
+            manual = .Some(f.value.as_f64()?)
+        } else {
+            fail bad_at(f.value, "entry key")
+        }
+    }
+    let .Some(e_t) = t else { fail bad_at(c, "t") }
+    let .Some(e_s) = s else { fail bad_at(c, "s") }
+    let .Some(e_raw) = raw else { fail bad_at(c, "raw") }
+    let .Some(e_cfg) = cfg else { fail bad_at(c, "cfg") }
+    Entry { t: e_t, s: e_s, raw: e_raw, cfg: e_cfg, nb: nb, screen: screen, wager: wager, score_hit: score_hit, manual_amount: manual }
+}
+
+priv fn decode_book(c: std.json.Cursor, game: GameId) -> Book fails { std.json.Bad } {
+    let cfg: Option<Config> = .None
+    let sessions: Option<Vec<Session>> = .None
+    let entries: Option<Vec<Entry>> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "cfg" {
+            if cfg is .Some(_) { fail bad_at(f.value, "duplicate cfg") }
+            let def_wait: u8 = if game == .SicBo { 0u8 } else { 1u8 }
+            cfg = .Some(decode_config(f.value, def_wait)?)
+        } else if key == "sessions" {
+            if sessions is .Some(_) { fail bad_at(f.value, "duplicate sessions") }
+            let out = Vec.new<Session>()
+            let sit = f.value
+            while true {
+                let snext = sit.next_elem()?
+                let .Some(el) = snext else { break }
+                out.push(decode_session(el)?)
+            }
+            sessions = .Some(out)
+        } else if key == "entries" {
+            if entries is .Some(_) { fail bad_at(f.value, "duplicate entries") }
+            let out = Vec.new<Entry>()
+            let eit = f.value
+            while true {
+                let enext = eit.next_elem()?
+                let .Some(el) = enext else { break }
+                out.push(decode_entry(el, game)?)
+            }
+            entries = .Some(out)
+        } else {
+            fail bad_at(f.value, "book key")
+        }
+    }
+    let .Some(b_cfg) = cfg else { fail bad_at(c, "cfg") }
+    let .Some(b_sessions) = sessions else { fail bad_at(c, "sessions") }
+    let .Some(b_entries) = entries else { fail bad_at(c, "entries") }
+    Book { cfg: b_cfg, sessions: b_sessions, entries: b_entries }
+}
+
+priv fn decode_books(c: std.json.Cursor) -> Map<str, Book> fails { std.json.Bad } {
+    let out = Map.new<str, Book>()
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if is_reserved(key) { fail bad_at(f.value, "reserved key") }
+        let parts = key.split(":")
+        if parts.len() != 2u64 { fail bad_at(f.value, "book key") }
+        let game = decode_game_str(parts[1], f.value)?
+        if out.contains_str(key) { fail bad_at(f.value, "duplicate book") }
+        out.insert(key.clone(), decode_book(f.value, game)?)
+    }
+    out
+}
+
+priv fn decode_game_str(s: str, c: std.json.Cursor) -> GameId fails { std.json.Bad } {
+    if s == "sicbo" { .SicBo }
+    else if s == "teenpatti" { .TeenPatti }
+    else if s == "baccarat" { .Baccarat }
+    else if s == "kickoff" { .Kickoff }
+    else { fail bad_at(c, "game") }
+}
+
+priv fn decode_data(c: std.json.Cursor) -> Data fails { std.json.Bad } {
+    let v: Option<u8> = .None
+    let sites: Option<Vec<Site>> = .None
+    let cur: Option<Cur> = .None
+    let books: Option<Map<str, Book>> = .None
+    let audio: Option<bool> = .None
+    let voice: Option<bool> = .None
+    let saved: Option<f64> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "v" {
+            if v is .Some(_) { fail bad_at(f.value, "duplicate v") }
+            v = .Some(as_u8(f.value)?)
+        } else if key == "sites" {
+            if sites is .Some(_) { fail bad_at(f.value, "duplicate sites") }
+            sites = .Some(decode_sites(f.value)?)
+        } else if key == "cur" {
+            if cur is .Some(_) { fail bad_at(f.value, "duplicate cur") }
+            cur = .Some(decode_cur(f.value)?)
+        } else if key == "books" {
+            if books is .Some(_) { fail bad_at(f.value, "duplicate books") }
+            books = .Some(decode_books(f.value)?)
+        } else if key == "audioFeedback" {
+            if audio is .Some(_) { fail bad_at(f.value, "duplicate audioFeedback") }
+            audio = .Some(f.value.as_bool()?)
+        } else if key == "voiceEntry" {
+            if voice is .Some(_) { fail bad_at(f.value, "duplicate voiceEntry") }
+            voice = .Some(f.value.as_bool()?)
+        } else if key == "savedAt" {
+            if saved is .Some(_) { fail bad_at(f.value, "duplicate savedAt") }
+            saved = .Some(as_stamp(f.value)?)
+        } else {
+            fail bad_at(f.value, "data key")
+        }
+    }
+    let .Some(d_v) = v else { fail bad_at(c, "v") }
+    let .Some(d_sites) = sites else { fail bad_at(c, "sites") }
+    let .Some(d_cur) = cur else { fail bad_at(c, "cur") }
+    let .Some(d_books) = books else { fail bad_at(c, "books") }
+    let d_audio: bool = if audio is .Some(a) { a } else { false }
+    let d_voice: bool = if voice is .Some(vo) { vo } else { false }
+    let d_saved: f64 = if saved is .Some(sa) { sa } else { 0.0 }
+    Data { v: d_v, sites: d_sites, cur: d_cur, books: d_books, audio_feedback: d_audio, voice_entry: d_voice, saved_at: d_saved }
+}
+
+pub fn decode(text: str) -> Data fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    if !check_safe_keys(text)? { fail bad_at(c, "safe keys") }
+    let raw = decode_data(c)?
+    try { validate(raw)? } catch { DataError { .. } => fail bad_at(c, "valid data") }
+}
+
+// ---------- encoding ----------
+
+priv fn push_bool(mut out: std.bytes.Bytes, v: bool) {
+    if v { out.push_str("true") } else { out.push_str("false") }
+}
+
+priv fn push_num(mut out: std.bytes.Bytes, x: f64) {
+    if std.f64.is_finite(x) && x == std.f64.trunc(x) && x >= -9007199254740991.0 && x <= 9007199254740991.0 {
+        out.push_i64(x.to_i64())
+    } else {
+        out.push_str(std.json.encode(x))
+    }
+}
+
+priv fn push_str(mut out: std.bytes.Bytes, s: str) {
+    out.push_str(std.json.encode(s))
+}
+
+priv fn game_str(g: GameId) -> str {
+    match g {
+        .SicBo => "sicbo"
+        .TeenPatti => "teenpatti"
+        .Baccarat => "baccarat"
+        .Kickoff => "kickoff"
+    }
+}
+
+priv fn prog_str(p: Progression) -> str {
+    match p {
+        .Double => "double"
+        .PlusOne => "plusone"
+        .Fib => "fib"
+        .FibLadder => "fib_ladder"
+        .FibClimber => "fib_climber"
+    }
+}
+
+priv fn side_str(s: ResultSide) -> str {
+    match s {
+        .A => "A"
+        .B => "B"
+        .Tie => "T"
+    }
+}
+
+priv fn push_config(mut out: std.bytes.Bytes, c: Config) {
+    out.push_str("{\"n\":")
+    push_num(mut out, c.n.to_f64())
+    out.push_str(",\"prog\":")
+    push_str(mut out, prog_str(c.prog))
+    out.push_str(",\"unit\":")
+    push_num(mut out, c.unit)
+    out.push_str(",\"payout\":")
+    push_num(mut out, c.payout)
+    out.push_str(",\"waitBust\":")
+    push_num(mut out, c.wait_bust.to_f64())
+    out.push_str(",\"waitWin\":")
+    push_num(mut out, c.wait_win.to_f64())
+    out.push_str(",\"waitBet\":")
+    push_num(mut out, c.wait_bet.to_f64())
+    out.push_str(",\"recovery\":")
+    push_num(mut out, c.recovery.to_f64())
+    out.push_str(",\"fibDrop\":")
+    push_num(mut out, c.fib_drop.to_f64())
+    if c.fib_bank is .Some(bank) {
+        out.push_str(",\"fibBank\":")
+        push_num(mut out, bank.to_f64())
+    }
+    if c.entry_mode is .Some(mode) {
+        out.push_str(",\"entryMode\":")
+        match mode {
+            .Cards => push_str(mut out, "cards")
+            .Quick => push_str(mut out, "quick")
+        }
+    }
+    if c.target_profit is .Some(tp) {
+        out.push_str(",\"targetProfit\":")
+        push_num(mut out, tp)
+    }
+    out.push_str("}")
+}
+
+priv fn push_raw(mut out: std.bytes.Bytes, r: Raw) {
+    match r {
+        Raw.Dice(dice) => {
+            out.push_str("[")
+            for i in 0..dice.len() {
+                if i > 0u64 { out.push_str(",") }
+                push_num(mut out, dice[i].to_f64())
+            }
+            out.push_str("]")
+        }
+        Raw.Cards { cards, order } => {
+            out.push_str("{\"c\":[")
+            for i in 0..cards.len() {
+                if i > 0u64 { out.push_str(",") }
+                push_str(mut out, cards[i])
+            }
+            out.push_str("]")
+            if order == .Alternating { out.push_str(",\"order\":\"alternating\"") }
+            out.push_str("}")
+        }
+        Raw.Winner(w) => {
+            out.push_str("{\"w\":")
+            push_str(mut out, side_str(w))
+            out.push_str("}")
+        }
+        Raw.SicBoWinner { w, total } => {
+            out.push_str("{\"w\":")
+            push_str(mut out, side_str(w))
+            out.push_str(",\"total\":")
+            push_num(mut out, total.to_f64())
+            out.push_str("}")
+        }
+    }
+}
+
+priv fn push_screen(mut out: std.bytes.Bytes, s: ScreenEntry) {
+    out.push_str("{\"round\":")
+    push_str(mut out, s.round)
+    out.push_str(",\"capturedAt\":")
+    push_num(mut out, s.captured_at)
+    out.push_str(",\"confidence\":")
+    push_num(mut out, s.confidence)
+    out.push_str(",\"result\":")
+    push_str(mut out, s.result)
+    out.push_str("}")
+}
+
+priv fn push_wager(mut out: std.bytes.Bytes, w: Wager) {
+    match w {
+        Wager.Unknown => out.push_str("{\"status\":\"unknown\"}")
+        Wager.Observed { currency, bets } => {
+            out.push_str("{\"status\":\"observed\",\"currency\":")
+            push_str(mut out, currency)
+            out.push_str(",\"bets\":[")
+            for i in 0..bets.len() {
+                if i > 0u64 { out.push_str(",") }
+                out.push_str("{\"market\":")
+                push_str(mut out, bets[i].market)
+                out.push_str(",\"amount\":")
+                push_num(mut out, bets[i].amount)
+                out.push_str("}")
+            }
+            out.push_str("]}")
+        }
+    }
+}
+
+priv fn push_missed(mut out: std.bytes.Bytes, m: MissedRoll) {
+    out.push_str("{\"id\":")
+    push_str(mut out, m.id)
+    out.push_str(",\"detectedAt\":")
+    push_num(mut out, m.detected_at.to_f64())
+    out.push_str(",\"promptAt\":")
+    push_num(mut out, m.prompt_at.to_f64())
+    out.push_str(",\"deadline\":")
+    push_num(mut out, m.deadline.to_f64())
+    out.push_str("}")
+}
+
+priv fn push_session(mut out: std.bytes.Bytes, s: Session) {
+    out.push_str("{\"id\":")
+    push_str(mut out, s.id)
+    out.push_str(",\"start\":")
+    push_num(mut out, s.start)
+    if s.ended_at is .Some(ended) {
+        out.push_str(",\"endedAt\":")
+        push_num(mut out, ended)
+    }
+    if s.end_reason is .Some(reason) {
+        out.push_str(",\"endReason\":")
+        push_str(mut out, reason)
+    }
+    if s.missed_roll is .Some(m) {
+        out.push_str(",\"missedRoll\":")
+        push_missed(mut out, m)
+    }
+    out.push_str("}")
+}
+
+priv fn push_entry(mut out: std.bytes.Bytes, e: Entry) {
+    out.push_str("{\"t\":")
+    push_num(mut out, e.t)
+    out.push_str(",\"s\":")
+    push_str(mut out, e.s)
+    out.push_str(",\"raw\":")
+    push_raw(mut out, e.raw)
+    out.push_str(",\"cfg\":")
+    push_config(mut out, e.cfg)
+    if e.nb is .Some(nb) {
+        out.push_str(",\"nb\":")
+        push_bool(mut out, nb)
+    }
+    if e.screen is .Some(sc) {
+        out.push_str(",\"screen\":")
+        push_screen(mut out, sc)
+    }
+    if e.wager is .Some(w) {
+        out.push_str(",\"wager\":")
+        push_wager(mut out, w)
+    }
+    if e.score_hit is .Some(sh) {
+        out.push_str(",\"scoreHit\":")
+        push_bool(mut out, sh)
+    }
+    if e.manual_amount is .Some(ma) {
+        out.push_str(",\"manualAmount\":")
+        push_num(mut out, ma)
+    }
+    out.push_str("}")
+}
+
+priv fn push_book(mut out: std.bytes.Bytes, b: Book) {
+    out.push_str("{\"cfg\":")
+    push_config(mut out, b.cfg)
+    out.push_str(",\"sessions\":[")
+    for i in 0..b.sessions.len() {
+        if i > 0u64 { out.push_str(",") }
+        push_session(mut out, b.sessions[i])
+    }
+    out.push_str("],\"entries\":[")
+    for i in 0..b.entries.len() {
+        if i > 0u64 { out.push_str(",") }
+        push_entry(mut out, b.entries[i])
+    }
+    out.push_str("]}")
+}
+
+pub fn encode(data: Data) -> str {
+    let out = std.bytes.Bytes.with_capacity(1024u64)
+    out.push_str("{\"v\":")
+    push_num(mut out, data.v.to_f64())
+    out.push_str(",\"sites\":[")
+    for i in 0..data.sites.len() {
+        if i > 0u64 { out.push_str(",") }
+        out.push_str("{\"id\":")
+        push_str(mut out, data.sites[i].id)
+        out.push_str(",\"name\":")
+        push_str(mut out, data.sites[i].name)
+        out.push_str("}")
+    }
+    out.push_str("],\"cur\":{\"site\":")
+    push_str(mut out, data.cur.site)
+    out.push_str(",\"game\":")
+    push_str(mut out, game_str(data.cur.game))
+    out.push_str("},\"books\":{")
+    let keys = data.books.keys_view()
+    for i in 0..keys.len() {
+        if i > 0u64 { out.push_str(",") }
+        let key = keys[i]
+        push_str(mut out, key)
+        out.push_str(":")
+        let .Some(b) = data.books.lookup_str(key) else { continue }
+        push_book(mut out, b)
+    }
+    out.push_str("},\"audioFeedback\":")
+    push_bool(mut out, data.audio_feedback)
+    out.push_str(",\"voiceEntry\":")
+    push_bool(mut out, data.voice_entry)
+    out.push_str(",\"savedAt\":")
+    push_num(mut out, data.saved_at)
+    out.push_str("}")
+    out.to_str() ?? ""
+}
+
+pub fn decode_session_payload(text: str) -> (GameId, Vec<Entry>) fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    if !check_safe_keys(text)? { fail bad_at(c, "safe keys") }
+    let game: Option<GameId> = .None
+    let entries: Option<std.json.Cursor> = .None
+    let it = c
+    while true {
+        let next = it.next_field()?
+        let .Some(f) = next else { break }
+        let key = f.key_str()?
+        if key == "game" {
+            if game is .Some(_) { fail bad_at(f.value, "duplicate game") }
+            game = .Some(decode_game(f.value)?)
+        } else if key == "entries" {
+            if entries is .Some(_) { fail bad_at(f.value, "duplicate entries") }
+            entries = .Some(f.value)
+        } else {
+            fail bad_at(f.value, "session payload key")
+        }
+    }
+    let .Some(g) = game else { fail bad_at(c, "game") }
+    let .Some(ec) = entries else { fail bad_at(c, "entries") }
+    let out = Vec.new<Entry>()
+    let eit = ec
+    while true {
+        let next = eit.next_elem()?
+        let .Some(el) = next else { break }
+        out.push(decode_entry(el, g)?)
+    }
+    (g, out)
+}
+
+pub fn encode_session_payload(game: GameId, entries: Vec<Entry>) -> str {
+    let out = std.bytes.Bytes.with_capacity(256u64)
+    out.push_str("{\"game\":")
+    push_str(mut out, game_str(game))
+    out.push_str(",\"entries\":[")
+    for i in 0..entries.len() {
+        if i > 0u64 { out.push_str(",") }
+        push_entry(mut out, entries[i])
+    }
+    out.push_str("]}")
+    out.to_str() ?? ""
+}

@@ -1,11 +1,23 @@
 [
   {
-    "date": "2026-11-08",
-    "macrostructure": "Workbench (app)",
-    "theme": "modern-minimal / technical; existing dark casino-workbench palette",
+    "date": "2026-12-27",
+    "macrostructure": "Command Deck",
+    "theme": "Tactical Instrument — graphite, amber, cyan",
     "enrichment": "none",
-    "brief": "Formalize existing Bet-R Play-R palette and CSS roles as OKLCH design tokens; retain legacy aliases and document responsive, motion, accessibility, and export guidance.",
-    "artifacts": ["design.md", "tokens.css", ".hallmark/preflight.json"],
-    "verification": "Not run: build, tests, lint, formatters, contrast audit, and browser visual checks."
+    "brief": "User-approved Blood Wasm split-window workbench; typography and data visualization only.",
+    "verification": "Pending font assets, contrast scan, UI build, and viewport screenshots."
+  },
+  {
+    "date": "2026-11-08",
+    "scope": "Bet-R Play-R UI/UX cleanup token and design-system task",
+    "files_inspected": ["styles.css", "package.json"],
+    "findings": {
+      "framework": "Vanilla HTML/CSS/JavaScript",
+      "fonts": "system-ui stack",
+      "palette": "Dark palette from styles.css",
+      "motion": "CSS-defined",
+      "spacing": "No named scale in inspected stylesheet"
+    },
+    "checks": {"build": "not run", "tests": "not run", "contrast_audit": "not run", "browser_visual_verification": "not run"}
   }
 ]

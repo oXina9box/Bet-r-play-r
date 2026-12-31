@@ -1,0 +1,247 @@
+namespace betr.core
+
+@derive(Copy)
+struct RasterBox {
+    x: u64
+    y: u64
+    w: u64
+    h: u64
+}
+
+@derive(Copy)
+struct Blob {
+    bounds: RasterBox
+    count: u64
+    cx: f64
+    cy: f64
+}
+
+fn red_die_pixel(r: u64, g: u64, b: u64) -> bool {
+    r > 50u64 && g < 80u64 && b < 80u64 && r * 100u64 > g * 165u64 && r * 2u64 > b * 3u64
+}
+
+fn white_pip_pixel(r: u64, g: u64, b: u64, threshold: u64) -> bool {
+    let dim = std.num.min(r, std.num.min(g, b))
+    dim >= threshold && std.num.max(r, std.num.max(g, b)) - dim < 80u64
+}
+
+fn raster_mask(pixels: [u8], width: u64, bounds: RasterBox, threshold: u64) -> Vec<bool> {
+    let mask = Vec.with_capacity<bool>(bounds.w * bounds.h)
+    for y in bounds.y..bounds.y + bounds.h {
+        for x in bounds.x..bounds.x + bounds.w {
+            let i = (y * width + x) * 4u64
+            let r = pixels[i].to_u64()
+            let g = pixels[i + 1u64].to_u64()
+            let b = pixels[i + 2u64].to_u64()
+            mask.push(pixels[i + 3u64] > 128u8 && if threshold == 0u64 { red_die_pixel(r, g, b) } else { white_pip_pixel(r, g, b, threshold) })
+        }
+    }
+    move mask
+}
+
+fn read_blob(mut mask: Vec<bool>, width: u64, height: u64, start: u64, mut stack: Vec<u64>) -> Blob {
+    let x0 = width
+    let y0 = height
+    let x1 = 0u64
+    let y1 = 0u64
+    let sx = 0u64
+    let sy = 0u64
+    let count = 0u64
+    mask[start] = false
+    stack.push(start)
+    while !stack.is_empty() {
+        let index = stack.pop() ?? start
+        let x = index % width
+        let y = index / width
+        count += 1u64
+        sx += x
+        sy += y
+        x0 = std.num.min(x0, x)
+        x1 = std.num.max(x1, x)
+        y0 = std.num.min(y0, y)
+        y1 = std.num.max(y1, y)
+        let neighbors = [
+            if x > 0u64 { index - 1u64 } else { index },
+            if x + 1u64 < width { index + 1u64 } else { index },
+            if y > 0u64 { index - width } else { index },
+            if y + 1u64 < height { index + width } else { index }
+        ]
+        for next in neighbors {
+            if mask[next] { mask[next] = false; stack.push(next) }
+        }
+    }
+    Blob {
+        bounds: RasterBox { x: x0, y: y0, w: x1 - x0 + 1u64, h: y1 - y0 + 1u64 }
+        count: count
+        cx: sx.to_f64() / count.to_f64()
+        cy: sy.to_f64() / count.to_f64()
+    }
+}
+
+fn red_body(blob: Blob, width: u64, height: u64) -> bool {
+    let b = blob.bounds
+    let size = std.num.min(width, height).to_f64()
+    let surface = (width * height).to_f64()
+    let area = blob.count.to_f64()
+    area > surface * 0.0005 && area < surface * 0.12 && b.w >= 9u64 && b.h >= 9u64 &&
+        (b.w - 1u64).to_f64() < size * 0.4 && (b.h - 1u64).to_f64() < size * 0.4 &&
+        area > (b.w * b.h).to_f64() * 0.25
+}
+
+fn bounded_face(bounds: RasterBox, width: u64, height: u64) -> RasterBox {
+    let x = if bounds.x >= 3u64 { bounds.x - 3u64 } else { 0u64 }
+    let y = if bounds.y >= 3u64 { bounds.y - 3u64 } else { 0u64 }
+    let end_x = std.num.min(width, bounds.x + bounds.w + 3u64)
+    let end_y = std.num.min(height, bounds.y + bounds.h + 3u64)
+    RasterBox { x: x, y: y, w: end_x - x, h: end_y - y }
+}
+
+fn neon_countdown(pixels: [u8], width: u64, bounds: RasterBox) -> bool {
+    let count = 0u64
+    for y in bounds.y..bounds.y + bounds.h {
+        for x in bounds.x..bounds.x + bounds.w {
+            let i = (y * width + x) * 4u64
+            let g = pixels[i + 1u64].to_u64()
+            if g >= 170u64 && g * 10u64 > pixels[i].to_u64() * 13u64 && g * 10u64 > pixels[i + 2u64].to_u64() * 16u64 {
+                count += 1u64
+            }
+        }
+    }
+    count * 100u64 > bounds.w * bounds.h * 3u64
+}
+
+@derive(Copy)
+struct Point { x: f64, y: f64 }
+
+fn pips_template(count: u64) -> Vec<Point> {
+    let tl = Point { x: -1.0, y: -1.0 }
+    let tr = Point { x: 1.0, y: -1.0 }
+    let bl = Point { x: -1.0, y: 1.0 }
+    let br = Point { x: 1.0, y: 1.0 }
+    let center = Point { x: 0.0, y: 0.0 }
+    match count {
+        2u64 => [tl, br]
+        3u64 => [tl, center, br]
+        4u64 => [tl, tr, bl, br]
+        5u64 => [tl, tr, center, bl, br]
+        _ => [tl, tr, Point { x: -1.0, y: 0.0 }, Point { x: 1.0, y: 0.0 }, bl, br]
+    }
+}
+
+fn pip_fit(points: Vec<Point>, template: Vec<Point>, center: Point, face_size: f64, radius: f64) -> bool {
+    let xx = 0.0
+    let yy = 0.0
+    let tx_x = 0.0
+    let tx_y = 0.0
+    let ty_x = 0.0
+    let ty_y = 0.0
+    for i in 0u64..points.len() {
+        let t = template[i]
+        let x = points[i].x - center.x
+        let y = points[i].y - center.y
+        xx += t.x * t.x
+        yy += t.y * t.y
+        tx_x += x * t.x
+        tx_y += y * t.x
+        ty_x += x * t.y
+        ty_y += y * t.y
+    }
+    let affine = points.len() >= 4u64
+    let a = if affine { tx_x / xx } else { (tx_x + ty_y) / (xx + yy) }
+    let b = if affine { tx_y / xx } else { (tx_y - ty_x) / (xx + yy) }
+    let c = if affine { ty_x / yy } else { -b }
+    let d = if affine { ty_y / yy } else { a }
+    let det = a * d - b * c
+    let trace = a * a + b * b + c * c + d * d
+    let spread = std.f64.sqrt(std.num.max(0.0, trace * trace - 4.0 * det * det))
+    if trace == 0.0 || (trace - spread) / (trace + spread) < 0.18 { return false }
+    let scale = std.f64.sqrt(std.f64.abs(det))
+    if scale < face_size * 0.12 || scale > face_size * 0.48 || scale < radius * 1.8 { return false }
+    let residual = 0.0
+    for i in 0u64..points.len() {
+        let t = template[i]
+        let x = points[i].x - center.x - a * t.x - c * t.y
+        let y = points[i].y - center.y - b * t.x - d * t.y
+        residual += x * x + y * y
+    }
+    residual <= points.len().to_f64() * scale * scale * 0.0169
+}
+
+fn search_pip_fit(mut points: Vec<Point>, template: Vec<Point>, center: Point, face_size: f64, radius: f64, index: u64) -> bool {
+    if index == points.len() { return pip_fit(points, template, center, face_size, radius) }
+    for i in index..points.len() {
+        let value = points[index]
+        points[index] = points[i]
+        points[i] = value
+        let matched = search_pip_fit(mut points, template, center, face_size, radius, index + 1u64)
+        points[i] = points[index]
+        points[index] = value
+        if matched { return true }
+    }
+    false
+}
+
+fn count_face_pips(pixels: [u8], width: u64, bounds: RasterBox, threshold: u64) -> Option<u8> {
+    let mask = raster_mask(pixels, width, bounds, threshold)
+    let stack = Vec.new<u64>()
+    let points = Vec.with_capacity<Point>(6u64)
+    let area = (bounds.w * bounds.h).to_f64()
+    let min_dot = std.num.max(3.0, area * 0.0007)
+    let smallest = area
+    let largest = 0.0
+    let x = 0.0
+    let y = 0.0
+    for i in 0u64..mask.len() {
+        if !mask[i] { continue }
+        let dot = read_blob(mut mask, bounds.w, bounds.h, i, mut stack)
+        let b = dot.bounds
+        let count = dot.count.to_f64()
+        if b.x == 0u64 || b.y == 0u64 || b.x + b.w >= bounds.w || b.y + b.h >= bounds.h || count < min_dot { continue }
+        let fill = count / (b.w * b.h).to_f64()
+        if points.len() == 6u64 || count > area * 0.06 || b.w * 10u64 > b.h * 24u64 || b.h * 10u64 > b.w * 24u64 || fill < 0.45 || fill > 0.95 { return .None }
+        points.push(Point { x: dot.cx, y: dot.cy })
+        x += dot.cx
+        y += dot.cy
+        smallest = std.num.min(smallest, count)
+        largest = std.num.max(largest, count)
+    }
+    let n = points.len()
+    if n == 0u64 || largest > smallest * 2.4 { return .None }
+    let center = Point { x: x / n.to_f64(), y: y / n.to_f64() }
+    let dx = center.x / bounds.w.to_f64() - 0.5
+    let dy = center.y / bounds.h.to_f64() - 0.5
+    if dx * dx + dy * dy > 0.0484 { return .None }
+    let size = std.num.min(bounds.w, bounds.h).to_f64()
+    if n == 1u64 || search_pip_fit(mut points, pips_template(n), center, size, std.f64.sqrt(largest / 3.141592653589793), 0u64) { .Some(n.to_u8()) } else { .None }
+}
+
+fn sicbo_face(pixels: [u8], width: u64, height: u64, body: RasterBox) -> Option<u8> {
+    let bounds = bounded_face(body, width, height)
+    if neon_countdown(pixels, width, bounds) { return .None }
+    let a = count_face_pips(pixels, width, bounds, 175u64)
+    let b = count_face_pips(pixels, width, bounds, 195u64)
+    if a.is_some() && b.is_some() && a != b { return .None }
+    if a.is_some() { a } else { b }
+}
+
+/// Reads exactly three red dice faces in a calibrated physical bowl.
+pub fn read_sicbo_dice(width: u64, height: u64, pixels: [u8]) -> Option<Vec<u8>> {
+    if width < 8u64 || height < 8u64 || width > 1600u64 || height > 1600u64 || pixels.len() != width * height * 4u64 { return .None }
+    let mask = raster_mask(pixels, width, RasterBox { x: 0u64, y: 0u64, w: width, h: height }, 0u64)
+    let stack = Vec.new<u64>()
+    let dice = Vec.with_capacity<u8>(3u64)
+    for i in 0u64..mask.len() {
+        if !mask[i] { continue }
+        let blob = read_blob(mut mask, width, height, i, mut stack)
+        if !red_body(blob, width, height) { continue }
+        let b = blob.bounds
+        if b.x == 0u64 || b.y == 0u64 || b.x + b.w >= width || b.y + b.h >= height { continue }
+        if sicbo_face(pixels, width, height, b) is .Some(value) {
+            if dice.len() == 3u64 { return .None }
+            dice.push(value)
+        }
+    }
+    if dice.len() != 3u64 { return .None }
+    dice.sort()
+    .Some(move dice)
+}

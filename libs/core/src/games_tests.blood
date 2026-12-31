@@ -1,0 +1,82 @@
+namespace betr.core
+
+fn cards(a: str, b: str, c: str, d: str, e: str, f: str) -> Vec<str> {
+    let out = Vec.new<str>()
+    out.push(a.clone()); out.push(b.clone()); out.push(c.clone()); out.push(d.clone()); out.push(e.clone()); out.push(f.clone())
+    out
+}
+
+test "sicbo totals and triple settlement" {
+    let big = Vec.new<u8>()
+    big.push(6u8); big.push(4u8); big.push(6u8)
+    let a = sicbo_outcome(.Dice(big))
+    assert a.side is .Some(.A)
+    assert a.total is .Some(t) && t == 16u8
+    assert !a.loss_all && !a.triple
+    let triple = Vec.new<u8>()
+    triple.push(4u8); triple.push(4u8); triple.push(4u8)
+    let b = sicbo_outcome(.Dice(triple))
+    assert b.side is .Some(.A)
+    assert b.loss_all && b.triple
+}
+
+test "kickoff draw loses all and remains a tie" {
+    let dice = Vec.new<u8>()
+    dice.push(5u8); dice.push(5u8)
+    let draw = kickoff_outcome(.Dice(dice))
+    assert draw.side is .None
+    assert draw.loss_all && draw.tie
+    let win = Vec.new<u8>()
+    win.push(6u8); win.push(2u8)
+    assert kickoff_outcome(.Dice(win)).side is .Some(.A)
+}
+
+test "teen patti ranks trails above sequences and exact ties push" {
+    let trail = teenpatti_outcome(.Cards { cards: cards("Ah", "Ad", "Ac", "2s", "3d", "4c"), order: .Grouped })
+    assert trail.side is .Some(.A)
+    assert trail.ha is .Some(rank) && rank == 6u8
+    let sequence = teenpatti_outcome(.Cards { cards: cards("Ah", "2s", "3c", "Kh", "Qd", "Jh"), order: .Grouped })
+    assert sequence.side is .Some(.B)
+    let tie = teenpatti_outcome(.Cards { cards: cards("Ah", "Kh", "Qs", "Ad", "Kc", "Qd"), order: .Grouped })
+    assert tie.side is .None
+    let alternating = teenpatti_outcome(.Cards { cards: cards("Ah", "2h", "Kh", "3s", "9h", "4d"), order: .Alternating })
+    assert alternating.side is .Some(.B)
+}
+
+test "baccarat tableau uses naturals and third-card banker rules" {
+    assert baccarat_value("Ah") == 1u8
+    assert baccarat_value("10s") == 0u8
+    assert baccarat_value("9d") == 9u8
+    let natural = cards("Ah", "4s", "Kh", "4d", "2c", "3h")
+    let n = baccarat_tableau(natural)
+    assert n.natural && n.complete
+    assert n.score_a == 1u8 && n.score_b == 8u8
+    assert n.side is .Some(.B)
+    let drawn = cards("2h", "3s", "3d", "2c", "4h", "6d")
+    let t = baccarat_tableau(drawn)
+    assert t.complete && !t.natural
+    assert t.score_a == 9u8 && t.score_b == 1u8
+    assert t.side is .Some(.A)
+}
+
+test "Baccarat banker draws alone after player stands" {
+    let before = baccarat_tableau(["3h", "2c", "3d", "2s"])
+    assert !before.complete && before.next_player == .Some(false)
+    let after = baccarat_tableau(["3h", "2c", "3d", "2s", "3s"])
+    assert after.complete && after.side == .Some(.B)
+}
+
+test "Kickoff draw signal requires observed separation and a current session" {
+    let history = Vec.new<PlayEntry>()
+    for _ in 0..19u64 {
+        history.push(PlayEntry { s: "one", raw: .Some(.Dice([6u8, 4u8])) })
+        history.push(PlayEntry { s: "one", raw: .Some(.Dice([1u8, 1u8])) })
+    }
+    history.push(PlayEntry { s: "one", raw: .Some(.Dice([6u8, 4u8])) })
+    assert !kickoff_draw_signal(history, "one").play
+    history.push(PlayEntry { s: "one", raw: .Some(.Dice([1u8, 1u8])) })
+    history.push(PlayEntry { s: "one", raw: .Some(.Dice([6u8, 4u8])) })
+    let signal = kickoff_draw_signal(history, "one")
+    assert signal.play && signal.reason == "After R6 / B4"
+    assert !kickoff_draw_signal(history, "empty").play
+}

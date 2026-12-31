@@ -1,0 +1,215 @@
+namespace betr.core
+
+pub const FIB_SEQUENCE: [f64; 11] = [1.0, 2.0, 3.0, 5.0, 8.0, 13.0, 21.0, 34.0, 55.0, 89.0, 144.0]
+pub const GROUP_SIZES: [u8; 4] = [4u8, 5u8, 6u8, 7u8]
+
+pub struct ProfitRange {
+    pub profits: Vec<f64>
+    pub min: f64
+    pub max: f64
+    pub constant: bool
+}
+
+@derive(Copy)
+pub struct RecoveryProfit {
+    pub profit_per_win: Option<f64>
+    pub profit_min: f64
+    pub profit_max: f64
+}
+
+pub struct RecoveryOption {
+    pub k: u8
+    pub label: str
+    pub rec_mult: f64
+    pub stakes_units: Vec<f64>
+    pub stakes_label: str
+    pub profit_per_win_units: Option<f64>
+    pub profit_per_win_cash: Option<f64>
+    pub profit_by_step_units: Vec<f64>
+    pub min_profit_per_win_units: f64
+    pub max_profit_per_win_units: f64
+    pub min_profit_per_win_cash: f64
+    pub max_profit_per_win_cash: f64
+    pub bust1_units: f64
+    pub bust1_cash: f64
+    pub rec_set_risk_units: f64
+    pub rec_set_risk_cash: f64
+    pub total_bankroll_units: f64
+    pub total_bankroll_cash: f64
+}
+
+pub fn opp(s: Side) -> Side {
+    if s == .A { .B } else { .A }
+}
+
+pub fn is_ladder(prog: Progression) -> bool {
+    prog == .FibLadder || prog == .FibClimber
+}
+
+pub fn is_climber(prog: Progression) -> bool {
+    prog == .FibClimber
+}
+
+pub fn fib_at(k: u64) -> f64 {
+    if k >= 11u64 { FIB_SEQUENCE[10] } else { FIB_SEQUENCE[k] }
+}
+
+pub fn progression_mult(prog: Progression, k: u64) -> f64 {
+    if prog == .Double {
+        std.f64.pow(2.0, k.to_f64())
+    } else if prog == .PlusOne {
+        std.f64.pow(2.0, (k + 1u64).to_f64()) - 1.0
+    } else {
+        fib_at(k)
+    }
+}
+
+pub fn abstract_pattern(pattern: Vec<Side>) -> str {
+    if pattern.len() == 0u64 { return "" }
+    let out = std.bytes.Bytes.with_capacity(pattern.len())
+    let first = pattern[0]
+    for i in 0..pattern.len() {
+        if pattern[i] == first { out.push_str("X") } else { out.push_str("Y") }
+    }
+    out.to_str() ?? ""
+}
+
+pub fn continuation_side(pattern: Vec<Side>, factor: Side, step: u64) -> Side {
+    let len = pattern.len()
+    if len == 0u64 { return opp(factor) }
+    let repeat = if pattern[(step + 1u64) % len] == pattern[0] { factor } else { opp(factor) }
+    opp(repeat)
+}
+
+pub fn bet_plan(pattern: Vec<Side>, factor: Side, offset: u64) -> Vec<Side> {
+    let plan = Vec.with_capacity<Side>(if pattern.len() > 0u64 { pattern.len() - 1u64 } else { 0u64 })
+    let k: u64 = 1u64
+    while k < pattern.len() {
+        plan.push(continuation_side(pattern, factor, offset + k - 1u64))
+        k += 1u64
+    }
+    plan
+}
+
+pub fn profit_range(cfg: Config, mults: Vec<f64>) -> ProfitRange {
+    let payout = cfg.payout
+    let profits = Vec.with_capacity<f64>(mults.len())
+    let lost: f64 = 0.0
+    let min: f64 = 0.0
+    let max: f64 = 0.0
+    let first = true
+    for i in 0..mults.len() {
+        let mult = mults[i]
+        let profit = mult * payout - lost
+        lost += mult
+        profits.push(profit)
+        if first {
+            min = profit
+            max = profit
+            first = false
+        } else {
+            if profit < min { min = profit }
+            if profit > max { max = profit }
+        }
+    }
+    ProfitRange { profits: profits, min: min, max: max, constant: min == max }
+}
+
+pub fn recovery_profit(cfg: Config, rec_mult: f64, level: u8) -> RecoveryProfit {
+    let prog = cfg.prog
+    let n = cfg.n
+    let count = if n > 1u8 { (n - 1u8).to_u64() } else { 0u64 }
+    let mults = Vec.with_capacity<f64>(count)
+    let ladder = is_ladder(prog)
+    for k in 0..count {
+        let m = if ladder {
+            progression_mult(prog, level.to_u64() + k)
+        } else {
+            progression_mult(prog, k)
+        }
+        mults.push(m * rec_mult)
+    }
+    let range = profit_range(cfg, mults)
+    let unit = cfg.unit
+    RecoveryProfit {
+        profit_per_win: if range.constant { .Some(range.min * unit) } else { .None }
+        profit_min: range.min * unit
+        profit_max: range.max * unit
+    }
+}
+
+pub fn recovery_options(cfg: Config) -> Vec<RecoveryOption> {
+    let n = cfg.n
+    let n_bets = if n > 1u8 { (n - 1u8).to_u64() } else { 0u64 }
+    let prog = cfg.prog
+    let base_mults = Vec.with_capacity<f64>(n_bets)
+    let base_risk: f64 = 0.0
+    for i in 0..n_bets {
+        let m = progression_mult(prog, i)
+        base_mults.push(m)
+        base_risk += m
+    }
+    let unit = cfg.unit
+    let targets: [u8; 5] = [0u8, 4u8, 3u8, 2u8, 1u8]
+    let labels: [str; 5] = ["Off (Flat)", "4 Sets", "3 Sets", "2 Sets", "1 Set"]
+    let out = Vec.with_capacity<RecoveryOption>(5u64)
+    for i in 0..5u64 {
+        let k = targets[i]
+        let label = labels[i]
+        let rec_mult = if k == 0u8 {
+            1.0
+        } else if k == 1u8 {
+            base_risk + 1.0
+        } else {
+            std.f64.ceil(base_risk / k.to_f64())
+        }
+        let stakes = Vec.with_capacity<f64>(base_mults.len())
+        
+        let label_bytes = std.bytes.Bytes.new()
+        for j in 0..base_mults.len() {
+            let stake = base_mults[j] * rec_mult
+            stakes.push(stake)
+            if j > 0u64 { label_bytes.push_str(" ") }
+            label_bytes.push_str(format_mult(stake))
+            label_bytes.push_str("x")
+        }
+
+        let range = profit_range(cfg, stakes)
+        let rec_set_risk = base_risk * rec_mult
+        let total = base_risk + rec_set_risk
+        let const_flat = range.constant && !is_ladder(prog)
+        out.push(RecoveryOption {
+            k: k
+            label: label.clone()
+            rec_mult: rec_mult
+            stakes_units: stakes
+            stakes_label: label_bytes.to_str() ?? ""
+            profit_per_win_units: if const_flat { .Some(range.min) } else { .None }
+            profit_per_win_cash: if const_flat { .Some(range.min * unit) } else { .None }
+            profit_by_step_units: range.profits
+            min_profit_per_win_units: range.min
+            max_profit_per_win_units: range.max
+            min_profit_per_win_cash: range.min * unit
+            max_profit_per_win_cash: range.max * unit
+            bust1_units: base_risk
+            bust1_cash: base_risk * unit
+            rec_set_risk_units: rec_set_risk
+            rec_set_risk_cash: rec_set_risk * unit
+            total_bankroll_units: total
+            total_bankroll_cash: total * unit
+        })
+    }
+    out
+}
+
+pub fn format_mult(x: f64) -> str {
+    if std.f64.is_finite(x) && x == std.f64.trunc(x) && x >= -9007199254740991.0 && x <= 9007199254740991.0 {
+        let b = std.bytes.Bytes.new()
+        b.push_i64(x.to_i64())
+        b.to_str() ?? ""
+    } else {
+        let b = std.bytes.Bytes.new()
+        b.push_str(std.json.encode(x))
+        b.to_str() ?? ""
+    }
+}

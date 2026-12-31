@@ -1,0 +1,195 @@
+namespace betr.core
+
+pub struct RoundClock {
+    pub round: Option<str> = .None
+    pub generated: u64 = 0u64
+    pub seen_result: bool = false
+    pub absence_since: Option<u64> = .None
+    pub absence_reads: u8 = 0u8
+}
+
+pub struct StableWager {
+    pub round: str
+    pub wager: Wager
+    pub at: u64
+}
+
+pub struct WagerCandidate {
+    pub round: str
+    pub wager: Wager
+    pub at: u64
+}
+
+pub struct WagerTracker {
+    pub stable: Vec<StableWager> = []
+    pub candidate: Option<WagerCandidate> = .None
+}
+
+pub struct CaptureObservation {
+    pub round: str
+    pub confidence: f64
+    pub raw: Raw
+    pub result: ResultSide
+    pub source: str
+    pub result_text: str
+    pub wager: Option<Wager> = .None
+}
+
+@derive(Copy, Eq)
+pub enum CaptureStatus { Waiting, Review, Duplicate, Pending, Ready }
+
+pub struct CaptureRead {
+    pub status: CaptureStatus
+    pub message: str
+    pub entry: Option<ScreenEntry> = .None
+    pub wager: Option<Wager> = .None
+}
+
+pub struct CaptureTracker {
+    pub identity: Option<str> = .None
+    pub since: u64 = 0u64
+}
+
+pub fn valid_round(round: str) -> bool {
+    if round.len() < 8u64 || round.len() > 14u64 { return false }
+    for c in round.chars() { if c < 48u32 || c > 57u32 { return false } }
+    true
+}
+
+pub fn round_clock(entries: Vec<Entry>, now: u64) -> RoundClock {
+    let latest_round: Option<str> = .None
+    let latest_at = 0.0
+    for entry in entries {
+        if entry.screen is .Some(screen) && valid_round(screen.round) && screen.captured_at >= 0.0 && screen.captured_at <= now.to_f64() && now.to_f64() - screen.captured_at <= 120000.0 {
+            if latest_round is .None || screen.captured_at > latest_at {
+                latest_round = .Some(screen.round.clone())
+                latest_at = screen.captured_at
+            }
+        }
+    }
+    if latest_round is .Some(round) { return RoundClock { round: .Some(round), generated: now, seen_result: true } }
+    RoundClock { round: .Some("${now}"), generated: now }
+}
+
+pub struct ClockRead { pub clock: RoundClock, pub round: Option<str> }
+
+pub fn read_round_clock(move clock: RoundClock, has_result: Option<bool>, at: u64) -> ClockRead {
+    let next = clock
+    if has_result is .Some(true) {
+        next.seen_result = true
+        next.absence_since = .None
+        next.absence_reads = 0u8
+    } else if has_result is .Some(false) && next.seen_result {
+        if next.absence_since is .None || next.absence_since is .Some(since) && at < since {
+            next.absence_since = .Some(at)
+            next.absence_reads = 1u8
+        } else { next.absence_reads += 1u8 }
+        if next.absence_reads >= 2u8 && next.absence_since is .Some(since) && at - since >= 1500u64 {
+            next.generated = if at > next.generated { at } else { next.generated + 1u64 }
+            next.round = .Some("${next.generated}")
+            next.seen_result = false
+            next.absence_since = .None
+            next.absence_reads = 0u8
+        }
+    } else {
+        next.absence_since = .None
+        next.absence_reads = 0u8
+    }
+    ClockRead { round: next.round.clone(), clock: next }
+}
+
+pub fn recorded_round(clock: RoundClock) -> RoundClock {
+    RoundClock { generated: clock.generated, seen_result: true }
+}
+
+fn same_wager(a: Wager, b: Wager) -> bool {
+    match (a, b) {
+        (.Unknown, .Unknown) => true
+        (.Observed { currency: ac, bets: ab }, .Observed { currency: bc, bets: bb }) => {
+            if ac != bc || ab.len() != bb.len() { return false }
+            for i in 0..ab.len() { if ab[i].market != bb[i].market || ab[i].amount != bb[i].amount { return false } }
+            true
+        }
+        _ => false
+    }
+}
+
+pub fn track_wagers(move state: WagerTracker, move round: Option<str>, move wager: Option<Wager>, now: u64) -> WagerTracker {
+    let next = WagerTracker {}
+    let Some(round_id) = round else {
+        for stable in state.stable { if now >= stable.at && now - stable.at <= 120000u64 { next.stable.push(stable.clone()) } }
+        return next
+    }
+    let current = wager.unwrap_or(.Unknown)
+    if current is .Unknown {
+        for stable in state.stable { if now >= stable.at && now - stable.at <= 120000u64 { next.stable.push(stable.clone()) } }
+        return next
+    }
+    let already_stable = false
+    for stable in state.stable {
+        if now >= stable.at && now - stable.at <= 120000u64 {
+            if stable.round == round_id && same_wager(stable.wager, current) { already_stable = true }
+            if stable.round != round_id || same_wager(stable.wager, current) { next.stable.push(stable.clone()) }
+        }
+    }
+    let candidate = if state.candidate is .Some(old) && old.round == round_id && same_wager(old.wager, current) { old.clone() } else { WagerCandidate { round: round_id.clone(), wager: current.clone(), at: now } }
+    if !already_stable && now >= candidate.at && now - candidate.at >= 1500u64 { next.stable.push(StableWager { round: round_id.clone(), wager: candidate.wager.clone(), at: now }) }
+    next.candidate = .Some(candidate)
+    next
+}
+
+pub fn new_tracker() -> CaptureTracker { CaptureTracker {} }
+pub fn reset_tracker(_: CaptureTracker) -> CaptureTracker { CaptureTracker {} }
+
+fn winner(raw: Raw, game: GameId) -> Outcome {
+    match game {
+        .SicBo => sicbo_outcome(raw)
+        .Kickoff => kickoff_outcome(raw)
+        .TeenPatti => teenpatti_outcome(raw)
+        .Baccarat => baccarat_outcome(raw)
+    }
+}
+
+
+
+fn raw_valid(raw: Raw, game: GameId) -> bool {
+    match (game, raw) {
+        (.SicBo, .Dice(d)) => d.len() == 3u64 && d[0] >= 1u8 && d[0] <= 6u8 && d[1] >= 1u8 && d[1] <= 6u8 && d[2] >= 1u8 && d[2] <= 6u8
+        (.SicBo, .SicBoWinner { w: _, total }) => total >= 3u8 && total <= 18u8
+        (.SicBo, .Winner(_)) => true
+        (.Kickoff, .Dice(d)) => d.len() == 2u64 && d[0] >= 1u8 && d[0] <= 6u8 && d[1] >= 1u8 && d[1] <= 6u8
+        (.Kickoff, .Winner(_)) => true
+        (.TeenPatti, .Winner(_)) => true
+        (.TeenPatti, .Cards { cards, order: _ }) => {
+            if cards.len() != 6u64 { return false }
+            for i in 0..cards.len() {
+                if !valid_card(cards[i]) { return false }
+                for j in i + 1u64..cards.len() { if cards[i] == cards[j] { return false } }
+            }
+            true
+        }
+        (.Baccarat, .Winner(_)) => true
+        (.Baccarat, .Cards { cards, order: _ }) => cards.len() >= 4u64 && cards.len() <= 6u64
+        _ => false
+    }
+}
+
+fn reviewed(message: str) -> (CaptureTracker, CaptureRead) {
+    (CaptureTracker {}, CaptureRead { status: .Review, message: message.clone() })
+}
+
+pub fn read_tracker(move tracker: CaptureTracker, move observation: Option<CaptureObservation>, game: GameId, entries: Vec<Entry>, now: u64) -> (CaptureTracker, CaptureRead) {
+    let .Some(o) = observation else { return (CaptureTracker {}, CaptureRead { status: .Waiting, message: "Waiting for a completed round" }) }
+    if !valid_round(o.round) || o.confidence < 80.0 || o.confidence > 100.0 { return reviewed("Round ID or confidence unclear; nothing recorded") }
+    for entry in entries { if entry.screen is .Some(screen) && screen.round == o.round { return (CaptureTracker {}, CaptureRead { status: .Duplicate, message: "Round already recorded" }) } }
+    if !raw_valid(o.raw, game) { return reviewed("Incomplete cards or dice") }
+    let out = winner(o.raw, game)
+    let expected: Option<Side> = if o.result == .Tie { .None } else if o.result == .A { .Some(.A) } else { .Some(.B) }
+    if out.side != expected && !(game == .SicBo && out.triple && o.result == .Tie) { return reviewed("Result banner and hand/roll disagree") }
+    let identity = "${o.round}|${o.result_text}|${o.confidence}"
+    let wait = if o.source == "winner" { 150u64 } else { 1500u64 }
+    if tracker.identity is .Some(old) && old == identity && now >= tracker.since && now - tracker.since >= wait {
+        return (tracker, CaptureRead { status: .Ready, message: "Stable result", entry: .Some(ScreenEntry { round: o.round, captured_at: now.to_f64(), confidence: o.confidence, result: o.result_text }), wager: o.wager })
+    }
+    (CaptureTracker { identity: .Some(identity), since: now }, CaptureRead { status: .Pending, message: "Waiting for a second stable read" })
+}

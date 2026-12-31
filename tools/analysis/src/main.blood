@@ -1,0 +1,107 @@
+namespace betr.analysis
+
+fn round_hundred(x: f64) -> f64 { (x * 100.0 + if x < 0.0 { -0.5 } else { 0.5 }).to_i64().to_f64() / 100.0 }
+
+pub fn main() -> u8 needs { std.sys.Host } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    provide { std.sys.Host } {
+        let args = std.os.args()
+        if args.len() > 0u64 && args[0] == "--giant" {
+            let path = if args.len() > 1u64 { args[1] } else { "tests/fixtures/data/betrplayr.json" }
+            let text = std.sys.Fs.read_text(path)?
+            let rolls = betr.analysis.sicbo_rolls_from_backup(text)?
+            let summary = betr.analysis.sicbo_big_small_sweep(rolls)
+            let out = std.bytes.Bytes.new()
+            out.push_str("Giant session · Sic Bo Big/Small sweep\n")
+            out.push_str("rolls=")
+            out.push_u64(summary.rolls)
+            out.push_str(" combos=")
+            out.push_u64(summary.combos)
+            out.push_str("\nbest avg net=")
+            out.push_str(std.text.show(summary.best_avg_net))
+            out.push_str(" group=")
+            out.push_u64(summary.best_group.to_u64())
+            out.push_str(" waitWin=")
+            out.push_u64(summary.best_wait_win.to_u64())
+            out.push_str(" waitBust=")
+            out.push_u64(summary.best_wait_bust.to_u64())
+            out.push_str(" recovery=")
+            out.push_u64(summary.best_recovery.to_u64())
+            out.push_str("\nsets=")
+            out.push_u64(summary.total_sets)
+            out.push_str(" won=")
+            out.push_u64(summary.total_won)
+            out.push_str(" bust=")
+            out.push_u64(summary.total_bust)
+            out.push_str("\n")
+            std.sys.Stdio.write_out(out.view_of())?
+            return 0u8
+        }
+        let ledger = args.len() > 0u64 && args[0] == "--ledger"
+        let path = if ledger && args.len() > 1u64 { args[1] } else if !ledger && args.len() > 0u64 { args[0] } else { "tests/fixtures/data/betrplayr.json" }
+        let text = std.sys.Fs.read_text(path)?
+        let data = betr.core.decode(text)?
+        let book = data.books.get("shuff:kickoff") catch { NotFound { .. } => return 2u8 }
+        let rows = Vec.new<Colour>()
+        let sessions = Vec.new<Vec<Colour>>()
+        let session_index = Map.new<str, u64>()
+        for session in book.sessions {
+            session_index.insert(session.id.clone(), sessions.len())
+            sessions.push(Vec.new<Colour>())
+        }
+        for entry in book.entries {
+            if session_index.lookup(entry.s) is .Some(index) {
+                let outcome = betr.core.kickoff_outcome(entry.raw)
+                let colour = if outcome.tie { Colour.Draw } else if outcome.side is .Some(.A) { Colour.A } else { Colour.B }
+                sessions[index].push(colour)
+                rows.push(colour)
+            }
+        }
+        if ledger {
+            let rendered = betr.analysis.kickoff_ledger(rows.view_of())
+            std.sys.Stdio.write_out(std.bytes.of_str(rendered).view_of())?
+            return 0u8
+        }
+        let out = std.bytes.Bytes.new()
+        out.push_str("Kickoff baseline · ")
+        out.push_u64(rows.len())
+        out.push_str(" rolls\n")
+        let total = 0.0
+        let session_total = 0.0
+        if rows.len() != 223u64 { return 2u8 }
+        let canonical = rows.slice(0u64, rows.len())
+        for start in 0u64..5u64 {
+            let r = kickoff_baseline(canonical.view_of(), start)
+            total += r.net_tenths.to_f64() / 10.0
+            out.push_str("start ")
+            out.push_u64(start + 1u64)
+            out.push_str(": net=")
+            out.push_i64(r.net_tenths)
+            out.push_str(" tenths, wins=")
+            out.push_u64(r.wins)
+            out.push_str(", busts=")
+            out.push_u64(r.busts)
+                out.push_str("\n")
+        }
+        out.push_str("average net=")
+        out.push_str(std.text.show(round_hundred(total / 5.0)))
+        out.push_str(" units\n")
+        for index in 0u64..sessions.len() {
+            let session_net = 0.0
+            for start in 0u64..5u64 {
+                session_net += kickoff_baseline(sessions[index].view_of(), start).net_tenths.to_f64() / 10.0
+            }
+            let average = round_hundred(session_net / 5.0)
+            session_total += average
+            out.push_str("session ")
+            out.push_u64(index + 1u64)
+            out.push_str(" avg=")
+            out.push_str(std.text.show(average))
+            out.push_str("\n")
+        }
+        out.push_str("session sum=")
+        out.push_str(std.text.show(round_hundred(session_total)))
+        out.push_str(" units\n")
+        std.sys.Stdio.write_out(out.view_of())?
+        0u8
+    }
+}

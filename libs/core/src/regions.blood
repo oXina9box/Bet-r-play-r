@@ -1,0 +1,94 @@
+namespace betr.core
+
+@derive(Copy)
+pub struct RegionRect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+pub struct CalibratedRegions {
+    pub width: u64
+    pub height: u64
+    pub revision: u64
+    pub direction: str
+    pub dice: Option<RegionRect> = .None
+    pub result: Option<RegionRect> = .None
+    pub history: Option<RegionRect> = .None
+    pub newest: Option<RegionRect> = .None
+    pub previous: Option<RegionRect> = .None
+    pub two_back: Option<RegionRect> = .None
+}
+@derive(Copy)
+pub struct PixelRect { pub x: f64, pub y: f64, pub w: f64, pub h: f64 }
+@derive(Copy)
+pub struct ScreenBounds { pub left: f64, pub top: f64, pub width: f64, pub height: f64 }
+
+pub fn valid_region_rect(r: RegionRect) -> bool { r.x >= 0.0 && r.y >= 0.0 && r.w > 0.0 && r.h > 0.0 && r.x + r.w <= 1.0 && r.y + r.h <= 1.0 }
+pub fn region_pixels(r: RegionRect, width: u64, height: u64) -> PixelRect { PixelRect { x: r.x * width.to_f64(), y: r.y * height.to_f64(), w: r.w * width.to_f64(), h: r.h * height.to_f64() } }
+pub fn region_matches(p: CalibratedRegions, width: u64, height: u64) -> bool { p.width == width && p.height == height }
+
+pub fn region_point(x: f64, y: f64, bounds: ScreenBounds, width: u64, height: u64) -> PixelRect {
+    let px = ((x - bounds.left) * width.to_f64() / bounds.width).max(0.0).min(width.to_f64())
+    let py = ((y - bounds.top) * height.to_f64() / bounds.height).max(0.0).min(height.to_f64())
+    PixelRect { x: px, y: py, w: 0.0, h: 0.0 }
+}
+
+pub fn normalize_region(a: PixelRect, b: PixelRect, width: u64, height: u64) -> Option<RegionRect> {
+    if width == 0u64 || height == 0u64 { return .None }
+    let x = a.x.min(b.x).max(0.0).min(width.to_f64())
+    let y = a.y.min(b.y).max(0.0).min(height.to_f64())
+    let right = a.x.max(b.x).max(0.0).min(width.to_f64())
+    let bottom = a.y.max(b.y).max(0.0).min(height.to_f64())
+    if right - x < 8.0 || bottom - y < 8.0 { return .None }
+    .Some(RegionRect { x: x / width.to_f64(), y: y / height.to_f64(), w: ((right - x) / width.to_f64()).min(1.0 - x / width.to_f64()), h: ((bottom - y) / height.to_f64()).min(1.0 - y / height.to_f64()) })
+}
+
+fn rect_inside(r: RegionRect, h: RegionRect) -> bool { r.x >= h.x - 0.0000000001 && r.y >= h.y - 0.0000000001 && r.x + r.w <= h.x + h.w + 0.0000000001 && r.y + r.h <= h.y + h.h + 0.0000000001 }
+fn rect_overlap(a: RegionRect, b: RegionRect) -> bool { a.x < b.x + b.w - 0.0000000001 && b.x < a.x + a.w - 0.0000000001 && a.y < b.y + b.h - 0.0000000001 && b.y < a.y + a.h - 0.0000000001 }
+pub fn regions_complete(p: CalibratedRegions) -> bool { p.history is .Some(_) && p.newest is .Some(_) && p.previous is .Some(_) && p.two_back is .Some(_) }
+
+pub fn read_regions(p: CalibratedRegions) -> Option<CalibratedRegions> {
+    if p.width == 0u64 || p.height == 0u64 || p.revision == 0u64 || (p.direction != "left" && p.direction != "right") { return .None }
+    if p.dice is .Some(r) && !valid_region_rect(r) { return .None }
+    if p.result is .Some(r) && !valid_region_rect(r) { return .None }
+    if p.history is .Some(r) && !valid_region_rect(r) { return .None }
+    let rolls = [p.newest, p.previous, p.two_back]
+    for i in 0..rolls.len() {
+        if rolls[i] is .Some(r) {
+            if p.history is .None || p.history is .Some(h) && !rect_inside(r, h) { return .None }
+            for j in i + 1u64..rolls.len() {
+                if rolls[j] is .Some(other) && rect_overlap(r, other) { return .None }
+            }
+        }
+    }
+    .Some(p.clone())
+}
+@derive(Copy, Eq)
+pub enum RegionKey { Dice, Result, History, Newest, Previous, TwoBack }
+pub fn update_region(old: Option<CalibratedRegions>, key: RegionKey, move rect: RegionRect, width: u64, height: u64) -> Option<CalibratedRegions> {
+    if width == 0u64 || height == 0u64 || !valid_region_rect(rect) { return .None }
+    let same = old is .Some(p) && region_matches(p, width, height)
+    let prior = if same { match old { .Some(p) => p.clone(), .None => CalibratedRegions { width, height, revision: 0u64, direction: "left" } } } else { CalibratedRegions { width, height, revision: 0u64, direction: "left" } }
+    let next = prior
+    next.width = width
+    next.height = height
+    next.revision = (if same { next.revision } else { 0u64 }) + 1u64
+    match key {
+        .Dice => next.dice = .Some(rect)
+        .Result => next.result = .Some(rect)
+        .History => { next.history = .Some(rect); next.newest = .None; next.previous = .None; next.two_back = .None }
+        .Newest | .Previous | .TwoBack => {
+            if next.history is .None { return .None }
+            let history = match next.history { .Some(r) => r, .None => return .None }
+            if !rect_inside(rect, history) { return .None }
+            let boxes = [next.newest, next.previous, next.two_back]
+            for i in 0..boxes.len() {
+                let skip = (i == 0u64 && key == .Newest) || (i == 1u64 && key == .Previous) || (i == 2u64 && key == .TwoBack)
+                if !skip && boxes[i] is .Some(other) && rect_overlap(rect, other) { return .None }
+            }
+            match key {
+                .Newest => next.newest = .Some(rect)
+                .Previous => next.previous = .Some(rect)
+                .TwoBack => next.two_back = .Some(rect)
+                _ => {}
+            }
+        }
+    }
+    .Some(move next)
+}

@@ -1,0 +1,110 @@
+namespace betr.web
+
+@derive(Copy)
+enum SettingAmount { Unit, Payout, Target }
+
+@derive(Copy)
+enum SettingWait { Bust, Win, Factor }
+
+enum Msg {
+    RecordA
+    RecordB
+    Draw
+    SicBo
+    Kickoff
+    TeenPatti
+    Baccarat
+    Undo
+    Clear
+    NewSession
+    NoBet
+    ScoreHit
+    Settings
+    Recorder
+    Voice
+    Confirm
+    Cancel
+    CaptureAreaSelect
+    CaptureRotate
+    Digit(u8)
+    Rank(u8)
+    Suit(u8)
+    ClearPending
+    GroupStep(i8)
+    UnitStep(i8)
+    EditAmount { field: SettingAmount, change: ui.FieldChange }
+    ApplyAmounts
+    CycleWait(SettingWait)
+    CycleFibBank
+    ToggleEntryMode
+    MaxPlay
+    SetProgression(betr.core.Progression)
+    SetRecovery(u8)
+    Analysis(u8)
+    SettingsTab(u8)
+    SiteCycle
+    AddSite
+    CloseSheet
+    ToggleAudio
+    ToggleVoiceEntry
+    Export
+    Import
+    ResetData
+}
+
+@derive(Copy)
+struct CaptureArea {
+    x: u64
+    y: u64
+    width: u64
+    height: u64
+    source_width: u64
+    source_height: u64
+    rotation: u64
+}
+
+struct App {
+    game: betr.core.GameId = .SicBo
+    cfg: betr.core.Config = betr.core.Config { n: 5u8, prog: .Double, unit: 1.0, payout: 1.0 }
+    entries: Vec<betr.core.PlayEntry> = []
+    result: betr.core.RunResult = betr.core.RunResult { rows: [], next: betr.core.Advice {} }
+    draw_signal: betr.core.DrawSignal = betr.core.DrawSignal { reason: "Record a roll" }
+    data: betr.core.Data
+    store_etag: Option<str> = .None
+    bridge_out: Vec<str> = []
+    loaded: bool = false
+    saving: bool = false
+    save_dirty: bool = false
+    save_error: Option<str> = .None
+    clock_origin: f64 = 0.0
+    now_ms: f64 = 0.0
+    session_no: u64 = 1u64
+    active_session: str = "session-1"
+    sessions: Vec<betr.core.Session> = []
+    manual_amount: Option<f64> = .None
+    pending_dice: Vec<u8> = []
+    pending_cards: Vec<str> = []
+    pending_rank: Option<str> = .None
+    no_bet: bool = false
+    settings_open: bool = false
+    settings_tab: u8 = 0u8
+    unit_field: ui.TextField = ui.TextField {}
+    payout_field: ui.TextField = ui.TextField {}
+    target_field: ui.TextField = ui.TextField {}
+    confirm_reset: bool = false
+    recorder_open: bool = false
+    analysis_tab: u8 = 0u8
+    capture_area: Option<CaptureArea> = .None
+    recorder_active: bool = false
+    recorder_clock: betr.core.RoundClock = betr.core.RoundClock { seen_result: true }
+    recorder_ocr_pending: bool = false
+    recorder_frame: str = ""
+    recorder_captured_at: u64 = 0u64
+    recorder_candidate: str = ""
+    recorder_candidate_at: u64 = 0u64
+    recorder_candidate_frame: str = ""
+    recorder_candidate_confidence: f64 = 0.0
+    voice_enabled: bool = false
+    voice_listening: bool = false
+    status: str = "Ready"
+}

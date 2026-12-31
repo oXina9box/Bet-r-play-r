@@ -1,0 +1,101 @@
+namespace betr.workbook
+
+/// Load normalized history rounds from a JSON array (the same KickoffRound shape used by
+/// the Kickoff template).
+pub fn load_rounds_json(text: str) -> Vec<KickoffRound> fails { std.json.Bad } {
+    std.json.decode<Vec<KickoffRound>>(text)?
+}
+
+/// Parse a normalized history CSV. Headers map by canonical name so column order is
+/// flexible. Outcome must normalize to A/B/D.
+pub fn load_rounds_csv(text: str) -> Vec<KickoffRound> fails { std.Malformed } {
+    let lines = Vec.new<str>()
+    for line in text.lines() {
+        if !line.trim().is_empty() { lines.push(line.clone()) }
+    }
+    if lines.len() < 2u64 { return Vec.new<KickoffRound>() }
+    let headers = split_csv_line(lines[0])?
+    let out_i = header_index(headers.view_of(), "outcome")
+    if out_i is .None { fail std.Malformed { at: 0u64 } }
+    let key_i = header_index(headers.view_of(), "roundkey")
+    let time_i = header_index(headers.view_of(), "timestamp")
+    let session_i = header_index(headers.view_of(), "session")
+    let loss_i = header_index(headers.view_of(), "lossall")
+    let raw_i = header_index(headers.view_of(), "rawdetails")
+    let id_i = header_index(headers.view_of(), "roundid")
+    let site_i = header_index(headers.view_of(), "site")
+    let src_i = header_index(headers.view_of(), "sourceindex")
+    let rounds = Vec.new<KickoffRound>()
+    for r in 1u64..lines.len() {
+        let cells = split_csv_line(lines[r])?
+        let outcome = upper(cell_at(cells.view_of(), out_i).trim())
+        if outcome != "A" && outcome != "B" && outcome != "D" { fail std.Malformed { at: r } }
+        let loss_text = upper(cell_at(cells.view_of(), loss_i).trim())
+        rounds.push(KickoffRound {
+            key: cell_at(cells.view_of(), key_i),
+            timestamp: std.num.parse_u64(cell_at(cells.view_of(), time_i)) ?? 0u64,
+            session: cell_at(cells.view_of(), session_i),
+            outcome: outcome,
+            loss_all: loss_text == "TRUE" || loss_text == "1" || loss_text == "YES",
+            raw: cell_at(cells.view_of(), raw_i),
+            round_id: std.num.parse_u64(cell_at(cells.view_of(), id_i)) ?? 0u64,
+            site: cell_at(cells.view_of(), site_i),
+            source_index: std.num.parse_u64(cell_at(cells.view_of(), src_i)) ?? r,
+        })
+    }
+    rounds
+}
+
+priv fn cell_at(cells: [str], index: Option<u64>) -> str {
+    match index {
+        .Some(i) => if i < cells.len() { cells[i].clone() } else { "" }
+        .None => ""
+    }
+}
+
+priv fn header_index(headers: [str], name: str) -> Option<u64> {
+    for i in 0u64..headers.len() {
+        if canonical_header(headers[i]) == name { return .Some(i) }
+    }
+    .None
+}
+
+priv fn canonical_header(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c >= 65u32 && c <= 90u32 { out.push_scalar(c + 32u32) }
+        else if (c >= 97u32 && c <= 122u32) || (c >= 48u32 && c <= 57u32) { out.push_scalar(c) }
+    }
+    out
+}
+
+priv fn upper(text: str) -> str {
+    let out = ""
+    for c in text.chars() {
+        if c >= 97u32 && c <= 122u32 { out.push_scalar(c - 32u32) }
+        else { out.push_scalar(c) }
+    }
+    out
+}
+
+priv fn split_csv_line(line: str) -> Vec<str> fails { std.Malformed } {
+    let cells = Vec.new<str>()
+    let cell = std.bytes.Bytes.new()
+    let quoted = false
+    let i = 0u64
+    while i < line.len() {
+        let ch = line.byte(i)
+        if quoted {
+            if ch == 34u8 {
+                if i + 1u64 < line.len() && line.byte(i + 1u64) == 34u8 { cell.push_byte(34u8); i += 1u64 }
+                else { quoted = false }
+            } else { cell.push_byte(ch) }
+        } else if ch == 34u8 { quoted = true }
+        else if ch == 44u8 { cells.push(cell.to_str()?); cell.clear() }
+        else { cell.push_byte(ch) }
+        i += 1u64
+    }
+    if quoted { fail std.Malformed { at: 0u64 } }
+    cells.push(cell.to_str()?)
+    cells
+}

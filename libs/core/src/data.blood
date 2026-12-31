@@ -1,0 +1,390 @@
+namespace betr.core
+
+/// Validation failure for normalized application data.
+@derive(Copy)
+pub struct DataError {}
+
+pub fn create_default() -> Data {
+    let sites = Vec.with_capacity<Site>(1u64)
+    sites.push(Site { id: "shuff", name: "Shuff" })
+    Data {
+        v: 1u8
+        sites: sites
+        cur: Cur { site: "shuff", game: .SicBo }
+        books: Map.new<str, Book>()
+        audio_feedback: false
+        voice_entry: false
+        saved_at: 0.0
+    }
+}
+
+pub fn default_config(game: GameId) -> Config {
+    Config {
+        n: 5u8
+        prog: .Double
+        unit: 1.0
+        payout: 1.0
+        wait_bust: 0u8
+        wait_win: if game == .SicBo { 0u8 } else { 1u8 }
+        wait_bet: 0u8
+        recovery: 0u8
+        fib_drop: 2u8
+        fib_bank: .None
+        entry_mode: .None
+        target_profit: .Some(0.0)
+    }
+}
+
+pub fn is_reserved(key: str) -> bool {
+    key == "__proto__" || key == "prototype" || key == "constructor"
+}
+
+pub fn valid_id(s: str) -> bool {
+    let n = s.len()
+    if n == 0u64 || n > 128u64 { return false }
+    if is_reserved(s) { return false }
+    let b: [u8] = s
+    for i in 0..n {
+        let c = b[i]
+        let ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-'
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn valid_digits(s: str, min_len: u64, max_len: u64) -> bool {
+    let n = s.len()
+    if n < min_len || n > max_len { return false }
+    let b: [u8] = s
+    for i in 0..n {
+        let c = b[i]
+        if c < '0' || c > '9' { return false }
+    }
+    true
+}
+
+pub fn valid_card(s: str) -> bool {
+    let n = s.len()
+    if n != 2u64 && n != 3u64 { return false }
+    let b: [u8] = s
+    let suit = b[n - 1u64]
+    if !(suit == 'h' || suit == 'd' || suit == 's' || suit == 'c') { return false }
+    if n == 3u64 { return b[0] == '1' && b[1] == '0' }
+    let r = b[0]
+    (r >= '2' && r <= '9') || r == 'J' || r == 'Q' || r == 'K' || r == 'A'
+}
+
+pub fn valid_currency(s: str) -> bool {
+    let n = s.len()
+    if n < 2u64 || n > 8u64 { return false }
+    let b: [u8] = s
+    for i in 0..n {
+        if b[i] < 'A' || b[i] > 'Z' { return false }
+    }
+    true
+}
+
+pub fn valid_market(s: str) -> bool {
+    let n = s.len()
+    if n < 1u64 || n > 24u64 { return false }
+    let b: [u8] = s
+    let first = b[0]
+    if first < 'A' || first > 'Z' { return false }
+    for i in 1..n {
+        let c = b[i]
+        let ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_'
+        if !ok { return false }
+    }
+    true
+}
+
+pub fn is_stamp(x: f64) -> bool {
+    std.f64.is_finite(x) && x >= 0.0 && x <= 8640000000000000.0
+}
+
+fn clone_bytes(v: Vec<u8>) -> Vec<u8> {
+    let out = Vec.with_capacity<u8>(v.len())
+    for i in 0..v.len() { out.push(v[i]) }
+    out
+}
+
+fn clone_strings(v: Vec<str>) -> Vec<str> {
+    let out = Vec.with_capacity<str>(v.len())
+    for i in 0..v.len() { out.push(v[i].clone()) }
+    out
+}
+
+pub fn normalize_config(c: Config) -> Config fails { DataError } {
+    if !(c.n == 4u8 || c.n == 5u8 || c.n == 6u8 || c.n == 7u8) { fail DataError {} }
+    if !(std.f64.is_finite(c.unit) && c.unit > 0.0) { fail DataError {} }
+    if !(std.f64.is_finite(c.payout) && c.payout > 0.0) { fail DataError {} }
+    if c.wait_bust > 3u8 { fail DataError {} }
+    if c.wait_win > 4u8 { fail DataError {} }
+    if c.wait_bet > 3u8 { fail DataError {} }
+    if c.recovery > 4u8 { fail DataError {} }
+    if c.fib_drop < 1u8 || c.fib_drop > 10u8 { fail DataError {} }
+    if c.fib_bank is .Some(bank) {
+        if !(bank == 0u8 || bank == 10u8 || bank == 15u8 || bank == 20u8 || bank == 25u8) { fail DataError {} }
+    }
+    if c.target_profit is .Some(tp) {
+        if !(std.f64.is_finite(tp) && tp >= 0.0) { fail DataError {} }
+    }
+    let overflow = c.unit * c.payout * 144.0 * 127.0
+    if !std.f64.is_finite(overflow) { fail DataError {} }
+    Config {
+        n: c.n
+        prog: c.prog
+        unit: c.unit
+        payout: c.payout
+        wait_bust: c.wait_bust
+        wait_win: c.wait_win
+        wait_bet: c.wait_bet
+        recovery: c.recovery
+        fib_drop: c.fib_drop
+        fib_bank: c.fib_bank
+        entry_mode: c.entry_mode
+        target_profit: c.target_profit
+    }
+}
+
+pub fn raw_entry(raw: Raw, game: GameId) -> Raw fails { DataError } {
+    match raw {
+        Raw.Dice(dice) => {
+            let want = if game == .SicBo { 3u64 } else if game == .Kickoff { 2u64 } else { fail DataError {} }
+            if dice.len() != want { fail DataError {} }
+            for i in 0..dice.len() {
+                if dice[i] < 1u8 || dice[i] > 6u8 { fail DataError {} }
+            }
+            Raw.Dice(clone_bytes(dice))
+        }
+        Raw.Cards { cards, order } => {
+            if game == .TeenPatti {
+                if cards.len() != 6u64 { fail DataError {} }
+                let seen = Set.new<str>()
+                for i in 0..cards.len() {
+                    if !valid_card(cards[i]) { fail DataError {} }
+                    if !seen.insert(cards[i].clone()) { fail DataError {} }
+                }
+            } else if game == .Baccarat {
+                if cards.len() < 4u64 || cards.len() > 6u64 { fail DataError {} }
+                for i in 0..cards.len() {
+                    if !valid_card(cards[i]) { fail DataError {} }
+                }
+            } else {
+                fail DataError {}
+            }
+            Raw.Cards { cards: clone_strings(cards), order: order }
+        }
+        Raw.Winner(w) => Raw.Winner(w)
+        Raw.SicBoWinner { w, total } => {
+            if game != .SicBo { fail DataError {} }
+            if total < 3u8 || total > 18u8 { fail DataError {} }
+            Raw.SicBoWinner { w: w, total: total }
+        }
+    }
+}
+
+pub fn screen_entry(s: ScreenEntry) -> ScreenEntry fails { DataError } {
+    if !valid_digits(s.round, 8u64, 14u64) { fail DataError {} }
+    if !is_stamp(s.captured_at) { fail DataError {} }
+    if !(std.f64.is_finite(s.confidence) && s.confidence >= 80.0 && s.confidence <= 100.0) { fail DataError {} }
+    if s.result.len() == 0u64 || s.result.len() > 100u64 { fail DataError {} }
+    ScreenEntry {
+        round: s.round.clone()
+        captured_at: s.captured_at
+        confidence: s.confidence
+        result: s.result.clone()
+    }
+}
+
+pub fn wager_entry(w: Wager) -> Wager fails { DataError } {
+    match w {
+        Wager.Unknown => Wager.Unknown
+        Wager.Observed { currency, bets } => {
+            if !valid_currency(currency) { fail DataError {} }
+            if bets.len() == 0u64 || bets.len() > 100u64 { fail DataError {} }
+            let seen = Set.new<str>()
+            let out = Vec.with_capacity<WagerBet>(bets.len())
+            for i in 0..bets.len() {
+                let bet = bets[i]
+                if !valid_market(bet.market) { fail DataError {} }
+                if !(std.f64.is_finite(bet.amount) && bet.amount >= 0.0 && bet.amount <= 1000000000.0) { fail DataError {} }
+                if !seen.insert(bet.market.clone()) { fail DataError {} }
+                out.push(WagerBet { market: bet.market.clone(), amount: bet.amount })
+            }
+            Wager.Observed { currency: currency.clone(), bets: out }
+        }
+    }
+}
+
+fn validate_missed_roll(m: MissedRoll) -> MissedRoll fails { DataError } {
+    if !valid_digits(m.id, 8u64, 14u64) { fail DataError {} }
+    let max_safe = 9007199254740991u64
+    if m.detected_at > max_safe || m.prompt_at > max_safe || m.deadline > max_safe { fail DataError {} }
+    if m.detected_at > m.prompt_at { fail DataError {} }
+    if m.prompt_at - m.detected_at > 3000u64 { fail DataError {} }
+    if m.deadline != m.prompt_at + 15000u64 { fail DataError {} }
+    MissedRoll { id: m.id.clone(), detected_at: m.detected_at, prompt_at: m.prompt_at, deadline: m.deadline }
+}
+
+pub fn book(b: Book, game: GameId) -> Book fails { DataError } {
+    if b.sessions.len() == 0u64 { fail DataError {} }
+    let session_ids = Set.new<str>()
+    let sessions = Vec.with_capacity<Session>(b.sessions.len())
+    for i in 0..b.sessions.len() {
+        let s = b.sessions[i]
+        if !valid_id(s.id) { fail DataError {} }
+        if !is_stamp(s.start) { fail DataError {} }
+        let ended = s.ended_at is .Some(_) || s.end_reason is .Some(_)
+                if ended {
+            if s.ended_at is .Some(end_at) {
+                if !is_stamp(end_at) || end_at < s.start { fail DataError {} }
+            } else {
+                fail DataError {}
+            }
+            if s.end_reason is .Some(reason) {
+                if reason != "missed-roll" { fail DataError {} }
+            } else {
+                fail DataError {}
+            }
+        } else {
+            if s.ended_at is .Some(_) || s.end_reason is .Some(_) { fail DataError {} }
+        }
+        let missed: Option<MissedRoll> = if s.missed_roll is .Some(m) {
+            if game != .SicBo || s.ended_at is .Some(_) { fail DataError {} }
+            .Some(validate_missed_roll(m)?)
+        } else {
+            .None
+        }
+        if !session_ids.insert(s.id.clone()) { fail DataError {} }
+        let end_reason: Option<str> = if s.end_reason is .Some(r) { .Some(r.clone()) } else { .None }
+        sessions.push(Session {
+            id: s.id.clone()
+            start: s.start
+            ended_at: s.ended_at
+            end_reason: end_reason
+            missed_roll: missed
+        })
+    }
+    let rounds = Set.new<str>()
+    let entries = Vec.with_capacity<Entry>(b.entries.len())
+    for i in 0..b.entries.len() {
+        let e = b.entries[i]
+        if !session_ids.contains_str(e.s) { fail DataError {} }
+        if !is_stamp(e.t) { fail DataError {} }
+        let screen: Option<ScreenEntry> = if e.screen is .Some(sc) {
+            let clean = screen_entry(sc)?
+            if !rounds.insert(clean.round.clone()) { fail DataError {} }
+            .Some(clean)
+        } else {
+            .None
+        }
+        let wager: Option<Wager> = if e.wager is .Some(w) { .Some(wager_entry(w)?) } else { .None }
+        if e.score_hit is .Some(_) {
+            if game != .Kickoff { fail DataError {} }
+        }
+        if e.manual_amount is .Some(amount) {
+            if !(std.f64.is_finite(amount) && amount >= 0.0 && amount <= 1000000000.0) { fail DataError {} }
+        }
+        entries.push(Entry {
+            t: e.t
+            s: e.s.clone()
+            raw: raw_entry(e.raw, game)?
+            cfg: normalize_config(e.cfg)?
+            nb: e.nb
+            screen: screen
+            wager: wager
+            score_hit: e.score_hit
+            manual_amount: e.manual_amount
+        })
+    }
+    Book {
+        cfg: normalize_config(b.cfg)?
+        sessions: sessions
+        entries: entries
+    }
+}
+
+fn parse_book_game(key: str) -> GameId fails { DataError } {
+    let parts = key.split(":")
+    if parts.len() != 2u64 { fail DataError {} }
+    let g = parts[1]
+    if g == "sicbo" { .SicBo }
+    else if g == "teenpatti" { .TeenPatti }
+    else if g == "baccarat" { .Baccarat }
+    else if g == "kickoff" { .Kickoff }
+    else { fail DataError {} }
+}
+
+pub fn validate(data: Data) -> Data fails { DataError } {
+    if data.v != 1u8 { fail DataError {} }
+    if data.sites.len() == 0u64 { fail DataError {} }
+    let site_ids = Set.new<str>()
+    let sites = Vec.with_capacity<Site>(data.sites.len())
+    for i in 0..data.sites.len() {
+        let s = data.sites[i]
+        if !valid_id(s.id) { fail DataError {} }
+        if s.name.len() > 1000u64 || s.name.trim().is_empty() { fail DataError {} }
+        if !site_ids.insert(s.id.clone()) { fail DataError {} }
+        sites.push(Site { id: s.id.clone(), name: s.name.clone() })
+    }
+    if !site_ids.contains_str(data.cur.site) { fail DataError {} }
+    if !is_stamp(data.saved_at) { fail DataError {} }
+    let books = Map.new<str, Book>()
+    let keys = data.books.keys_view()
+    for i in 0..keys.len() {
+        let key = keys[i]
+        let parts = key.split(":")
+        if parts.len() != 2u64 { fail DataError {} }
+        if !site_ids.contains_str(parts[0]) { fail DataError {} }
+        let game = parse_book_game(key)?
+        let .Some(b) = data.books.lookup_str(key) else { fail DataError {} }
+        books.insert(key.clone(), book(b, game)?)
+    }
+    Data {
+        v: 1u8
+        sites: sites
+        cur: Cur { site: data.cur.site.clone(), game: data.cur.game }
+        books: books
+        audio_feedback: data.audio_feedback
+        voice_entry: data.voice_entry
+        saved_at: data.saved_at
+    }
+}
+
+fn check_safe_cursor(c: std.json.Cursor, depth: u64) -> bool fails { std.json.Bad } {
+    if depth > 20u64 { return false }
+    let kind = c.kind()?
+    match kind {
+        .Object => {
+            let it = c
+            while true {
+                let next = it.next_field()?
+                let .Some(f) = next else { break }
+                let key = f.key_str()?
+                if is_reserved(key) { return false }
+                if !check_safe_cursor(f.value, depth + 1u64)? { return false }
+            }
+            true
+        }
+        .Array => {
+            let it = c
+            while true {
+                let next = it.next_elem()?
+                let .Some(el) = next else { break }
+                if !check_safe_cursor(el, depth + 1u64)? { return false }
+            }
+            true
+        }
+        _ => true
+    }
+}
+
+pub fn check_safe_keys(text: str) -> bool fails { std.json.Bad } {
+    let c = std.json.Cursor.new(text)
+    check_safe_cursor(c, 0u64)?
+}
+
+pub fn safe_keys(text: str) -> bool {
+    try { check_safe_keys(text)? } catch { std.json.Bad { .. } => false }
+}

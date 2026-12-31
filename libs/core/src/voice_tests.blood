@@ -1,0 +1,29 @@
+namespace betr.core
+
+test "strict card entry aliases and complete consumption" {
+    let parsed = parse_entry("ace of spades, king hearts five diamonds", .TeenPatti)
+    assert parsed.error is .None && parsed.keys.len() == 3u64
+    assert parsed.keys[0] == "As" && parsed.keys[1] == "Kh" && parsed.keys[2] == "5d"
+    assert parse_entry("trey diamonds", .Baccarat).keys[0] == "3d"
+    assert parse_entry("ace of spades mystery", .TeenPatti).error is .Some(_)
+    assert parse_entry("ace spades king", .TeenPatti).error is .Some(_)
+    assert parse_entry("undo", .TeenPatti).error is .Some(_)
+}
+
+test "strict dice entry rejects unknown tokens" {
+    let parsed = parse_entry("one six, two", .SicBo)
+    assert parsed.error is .None && parsed.keys.len() == 3u64
+    assert parsed.keys[0] == "1" && parsed.keys[1] == "6" && parsed.keys[2] == "2"
+    assert parse_entry("red six blue two", .Kickoff).keys.len() == 2u64
+    assert parse_entry("one seven two", .SicBo).error is .Some(_)
+    assert parse_entry("triple three", .SicBo).error is .Some(_)
+}
+
+test "speech parser maps legacy voice commands and aliases" {
+    assert parse_speech("deuce spades", .TeenPatti).cards[0] == "2s"
+    assert parse_speech("three six", .Kickoff).dice[1] == 6u8
+    assert parse_speech("triple three", .SicBo).dice.len() == 3u64
+    assert parse_speech("undo go back clear cancel new session", .TeenPatti).commands.len() == 5u64
+    assert parse_speech("p1 won player 2 won tie", .TeenPatti).commands[0] == "wa"
+    assert parse_speech("player 1 won player b won draw", .Baccarat).commands[1] == "wb"
+}

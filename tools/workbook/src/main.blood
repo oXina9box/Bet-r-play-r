@@ -1,0 +1,175 @@
+namespace betr.workbook.cli
+
+const USAGE: str = "Usage: betr-workbook <command> [options]\nCommands:\n  kickoff --rounds normalized-rounds.json --output The_Kickoff_Tests.xlsx [--template PATH] [--source LABEL]\n  generate:tests --game sicbo|teenpatti|baccarat|kickoff (--rounds FILE | --source-file FILE) [--output FILE | --output-dir DIR] [--template PATH] [--source LABEL] [--no-convert]\n  sync:tests       alias of generate:tests (refresh history, preserve inputs)\n  store:tests      generate:tests plus a locked archive copy under <output-dir>/saved\n  verify:tests --output FILE   recalculate via LibreOffice Calc and report formula errors\nOptions: --capacity N --rule-slots N --slot S1 --store are accepted for compatibility.\n"
+
+fn game_template(game: str) -> Option<str> {
+    if game == "sicbo" { .Some("tests/fixtures/workbooks/Sic_Bo_Tests.xlsx") }
+    else if game == "teenpatti" { .Some("tests/fixtures/workbooks/Teen_Patti_Tests.xlsx") }
+    else if game == "baccarat" { .Some("tests/fixtures/workbooks/Baccarat_Tests.xlsx") }
+    else if game == "kickoff" { .Some("tests/fixtures/workbooks/The_Kickoff_Tests.xlsx") }
+    else { .None }
+}
+
+fn game_stem(game: str) -> Option<str> {
+    if game == "sicbo" { .Some("Sic_Bo_Tests") }
+    else if game == "teenpatti" { .Some("Teen_Patti_Tests") }
+    else if game == "baccarat" { .Some("Baccarat_Tests") }
+    else if game == "kickoff" { .Some("The_Kickoff_Tests") }
+    else { .None }
+}
+
+struct Options {
+    command: str = ""
+    game: str = ""
+    rounds_path: Option<str> = .None
+    source_file: Option<str> = .None
+    output: Option<str> = .None
+    output_dir: str = "data/bet-tests"
+    template: Option<str> = .None
+    source: Option<str> = .None
+    convert: bool = true
+    store: bool = false
+}
+
+fn parse(args: Vec<str>) -> Options fails { std.Malformed } {
+    let opts = Options {}
+    if args.len() == 0u64 { return opts }
+    opts.command = args[0].clone()
+    let i = 1u64
+    while i < args.len() {
+        let flag = args[i]
+        if flag == "--no-convert" { opts.convert = false; i += 1u64; continue }
+        if flag == "--store" { opts.store = true; i += 1u64; continue }
+        if flag == "--help" || flag == "-h" { opts.command = "help"; return opts }
+        if i + 1u64 >= args.len() { fail std.Malformed { at: 0u64 } }
+        let value = args[i + 1u64]
+        if value.starts_with("--") { fail std.Malformed { at: 0u64 } }
+        if flag == "--game" { opts.game = value.clone() }
+        else if flag == "--rounds" { opts.rounds_path = .Some(value.clone()) }
+        else if flag == "--source-file" || flag == "--source-dir" { opts.source_file = .Some(value.clone()) }
+        else if flag == "--output" { opts.output = .Some(value.clone()) }
+        else if flag == "--output-dir" { opts.output_dir = value.clone() }
+        else if flag == "--template" { opts.template = .Some(value.clone()) }
+        else if flag == "--source" { opts.source = .Some(value.clone()) }
+        else if flag == "--capacity" || flag == "--rule-slots" || flag == "--slot" {
+            // Accepted for CLI compatibility; capacity/rule-slots are template-fixed.
+        }
+        else { fail std.Malformed { at: 0u64 } }
+        i += 2u64
+    }
+    opts
+}
+
+fn load_rounds(opts: Options) -> Vec<betr.workbook.KickoffRound> needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    if opts.rounds_path is .Some(path) {
+        let text = std.sys.Fs.read_text(path)?
+        return betr.workbook.load_rounds_json(text)?
+    }
+    if opts.source_file is .Some(path) {
+        let text = std.sys.Fs.read_text(path)?
+        if path.ends_with(".csv") { return betr.workbook.load_rounds_csv(text)? }
+        return betr.workbook.load_rounds_json(text)?
+    }
+    fail std.Malformed { at: 0u64 }
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock } fails { std.sys.IoError, std.Malformed, std.json.Bad, zip.Error, xml.Error, std.Overflow, betr.workbook.OdsError } {
+    let args = std.os.args()
+    let opts = parse(args)?
+    if opts.command == "" || opts.command == "help" {
+        std.sys.Stdio.write_out(std.bytes.of_str(USAGE).view_of())?
+        return if opts.command == "help" { 0u8 } else { 2u8 }
+    }
+
+    if opts.command == "verify:tests" {
+        let .Some(output) = opts.output else { std.sys.Stdio.write_out(std.bytes.of_str(USAGE).view_of())?; return 2u8 }
+        let base = std.sys.temp_dir()
+        let dir = "${base}/betr-verify-${std.time.wall_ns()}"
+        std.sys.Fs.make_dir_all(dir)?
+        let report = "${dir}/calc.json"
+        let cmd = std.sys.Command {
+            program: "python3",
+            args: ["tests/workbook/verify_calc.py", output.clone(), "--output", report.clone()],
+            cwd: "",
+            stdout: .Capture,
+            stderr: .Capture,
+            timeout_ns: 0u64,
+        }
+        let result = try { std.sys.Process.run(cmd)? } catch {
+            std.sys.Nonzero { .. } => {
+                std.sys.Stdio.write_out(std.bytes.of_str("VERIFY FAILED: Calc recalculation errored\n").view_of())?
+                return 1u8
+            }
+            _ => ?
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str(result.stdout).view_of())?
+        let text = std.sys.Fs.read_text(report)?
+        let cursor = std.json.Cursor.new(text)
+        let mut_errors = 0u64
+        // Count formula errors across every inspected sheet block.
+        while true {
+            let next = cursor.next_field()?
+            let .Some(field) = next else { break }
+            if field.key_str()? == "errors" {
+                let arr = field.value
+                while true {
+                    let el = arr.next_elem()?
+                    let .Some(_) = el else { break }
+                    mut_errors += 1u64
+                }
+            }
+        }
+        if mut_errors > 0u64 {
+            std.sys.Stdio.write_out(std.bytes.of_str("VERIFY FAILED: ${mut_errors} formula errors\n").view_of())?
+            return 1u8
+        }
+        std.sys.Stdio.write_out(std.bytes.of_str("VERIFY OK: no formula errors\n").view_of())?
+        return 0u8
+    }
+
+    if opts.command == "kickoff" {
+        let template = opts.template.clone().unwrap_or("tests/fixtures/workbooks/The_Kickoff_Tests.xlsx")
+        let rounds = load_rounds(opts)?
+        let .Some(output_file) = opts.output else { std.sys.Stdio.write_out(std.bytes.of_str(USAGE).view_of())?; return 2u8 }
+        let template_bytes = std.sys.Fs.read(template)?
+        let label = opts.source.unwrap_or(opts.rounds_path.clone() ?? "history")
+        let output = betr.workbook.create_kickoff_workbook(template_bytes.view_of(), rounds, label)?
+        std.sys.Fs.write(output_file, output)?
+        std.sys.Stdio.write_out(std.bytes.of_str("Kickoff workbook written from V4 template. Spreadsheet recalculation is required for updated formula results.\n").view_of())?
+        return 0u8
+    }
+
+    if opts.command == "generate:tests" || opts.command == "sync:tests" || opts.command == "store:tests" {
+        let .Some(stem) = game_stem(opts.game) else { std.sys.Stdio.write_out(std.bytes.of_str("Unknown or missing --game\n").view_of())?; return 2u8 }
+        let template = opts.template.clone() ?? game_template(opts.game).unwrap_or("")
+        let rounds = load_rounds(opts)?
+        let output_file = opts.output.clone() ?? "${opts.output_dir}/${stem}.xlsx"
+        let template_bytes = std.sys.Fs.read(template)?
+        let label = opts.source.clone() ?? opts.source_file.clone() ?? opts.rounds_path.clone() ?? "history"
+        let output = if opts.game == "kickoff" {
+            betr.workbook.create_kickoff_workbook(template_bytes.view_of(), rounds, label)?
+        } else {
+            betr.workbook.refresh_betting_workbook(template_bytes.view_of(), rounds, label)?
+        }
+        std.sys.Fs.make_dir_all(opts.output_dir)?
+        std.sys.Fs.write(output_file, output)?
+        if opts.convert {
+            let ods = betr.workbook.xlsx_to_ods(output_file, opts.output_dir)?
+            std.sys.Stdio.write_out(std.bytes.of_str("${opts.game}: ${rounds.len()} rounds; ${ods}\n").view_of())?
+        } else {
+            std.sys.Stdio.write_out(std.bytes.of_str("${opts.game}: ${rounds.len()} rounds; ${output_file}\n").view_of())?
+        }
+        if opts.command == "store:tests" || opts.store {
+            let saved = "${opts.output_dir}/saved"
+            std.sys.Fs.make_dir_all(saved)?
+            let stamp = std.time.wall_ns()
+            let archive = "${saved}/${stem}_S1_${stamp}.xlsx"
+            std.sys.Fs.write(archive, output)?
+            std.sys.Stdio.write_out(std.bytes.of_str("Locked archive: ${archive}\n").view_of())?
+        }
+        return 0u8
+    }
+
+    std.sys.Stdio.write_out(std.bytes.of_str(USAGE).view_of())?
+    2u8
+}

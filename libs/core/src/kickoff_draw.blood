@@ -1,0 +1,114 @@
+namespace betr.core
+
+pub struct DrawSignal {
+    pub play: bool = false
+    pub reason: str
+}
+
+@derive(Copy, Eq)
+priv enum DrawContext { After, Pair, OneOff, Alternating, Cluster, Exact }
+
+@derive(Copy)
+priv struct DrawSample {
+    matches: u64 = 0u64
+    draws: u64 = 0u64
+    others: u64 = 0u64
+    other_draws: u64 = 0u64
+}
+
+priv fn kickoff_pair(entry: PlayEntry) -> Option<(u8, u8)> {
+    if entry.raw is .Some(.Dice(values)) && values.len() == 2u64 {
+        let red = values[0u64]
+        let blue = values[1u64]
+        if red >= 1u8 && red <= 6u8 && blue >= 1u8 && blue <= 6u8 { return .Some((red, blue)) }
+    }
+    .None
+}
+
+priv fn kickoff_is_draw(entry: PlayEntry, exact: bool) -> Option<bool> {
+    if kickoff_pair(entry) is .Some((red, blue)) { return .Some(red == blue) }
+    if !exact && entry.raw is .Some(.Winner(winner)) { return .Some(winner == .Tie) }
+    .None
+}
+
+priv fn context_matches(entries: Vec<PlayEntry>, end: u64, size: u64, session: str, context: DrawContext, dice: (u8, u8)) -> Option<bool> {
+    if end < size { return .None }
+    let first = end - size
+    let bits = 0u8
+    let count = 0u8
+    for i in first..end {
+        let entry = entries[i]
+        if entry.s != session { return .None }
+        let .Some(draw) = kickoff_is_draw(entry, context == .Exact) else { return .None }
+        bits *= 2u8
+        if draw {
+            bits += 1u8
+            count += 1u8
+        }
+    }
+    .Some(match context {
+        .After => bits == 1u8
+        .Pair => bits == 3u8
+        .OneOff => bits == 2u8
+        .Alternating => bits == 5u8
+        .Cluster => count >= 2u8
+        .Exact => kickoff_pair(entries[first]) == .Some(dice)
+    })
+}
+
+priv fn draw_sample(entries: Vec<PlayEntry>, size: u64, context: DrawContext, dice: (u8, u8)) -> DrawSample {
+    let sample = DrawSample {}
+    for i in size..entries.len() {
+        let next = entries[i]
+        let .Some(draw) = kickoff_is_draw(next, context == .Exact) else { continue }
+        let .Some(matched) = context_matches(entries, i, size, next.s, context, dice) else { continue }
+        if matched {
+            sample.matches += 1u64
+            if draw { sample.draws += 1u64 }
+        } else {
+            sample.others += 1u64
+            if draw { sample.other_draws += 1u64 }
+        }
+    }
+    sample
+}
+
+priv fn draw_interval(draws: u64, total: u64) -> (f64, f64) {
+    let n = total.to_f64()
+    let rate = draws.to_f64() / n
+    let z = 2.87
+    let z2 = z * z
+    let denom = 1.0 + z2 / n
+    let center = (rate + z2 / (2.0 * n)) / denom
+    let radius = z * std.f64.sqrt(rate * (1.0 - rate) / n + z2 / (4.0 * n * n)) / denom
+    (center - radius, center + radius)
+}
+
+pub fn kickoff_draw_signal(entries: Vec<PlayEntry>, session: str) -> DrawSignal {
+    let end = entries.len()
+    if end == 0u64 || entries[end - 1u64].s != session { return DrawSignal { reason: "Record a roll" } }
+    let (red, blue) = kickoff_pair(entries[end - 1u64]) ?? (0u8, 0u8)
+    let contexts = [
+        (DrawContext.After, 1u64, "After a draw"),
+        (DrawContext.Pair, 2u64, "After two straight draws"),
+        (DrawContext.OneOff, 2u64, "Draw, one off, then draw"),
+        (DrawContext.Alternating, 3u64, "After draw–off–draw"),
+        (DrawContext.Cluster, 5u64, "2+ draws in last 5"),
+        (DrawContext.Exact, 1u64, "After R${red} / B${blue}"),
+    ]
+    let active = false
+    let enough = false
+    for (context, size, label) in contexts {
+        if context_matches(entries, end, size, session, context, (red, blue)) != .Some(true) { continue }
+        active = true
+        let sample = draw_sample(entries, size, context, (red, blue))
+        if sample.matches < 20u64 || sample.others < 20u64 { continue }
+        enough = true
+        let (low, _) = draw_interval(sample.draws, sample.matches)
+        let (_, high) = draw_interval(sample.other_draws, sample.others)
+        if low > high { return DrawSignal { play: true, reason: label.clone() } }
+    }
+    if enough { return DrawSignal { reason: "No clear draw signal" } }
+    if active { return DrawSignal { reason: "Collecting matches (20 minimum per group)" } }
+    DrawSignal { reason: "No matching draw pattern" }
+}

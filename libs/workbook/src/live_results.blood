@@ -1,0 +1,548 @@
+namespace betr.workbook
+
+@derive(Copy, Eq)
+pub enum LiveResultsError { Invalid, Conflict, InvalidWorkbook, Io, Ods }
+
+struct ResultEntry {
+    t: f64
+    s: str
+    raw: betr.core.Raw
+    round: Option<str>
+    score_hit: bool
+}
+
+fn sheet_name(game: betr.core.GameId) -> str fails { LiveResultsError } {
+    match game {
+        .SicBo => "Sic_Bo"
+        .Kickoff => "The_Kickoff"
+        .TeenPatti => "Teen_Patti"
+        .Baccarat => fail LiveResultsError.Invalid
+    }
+}
+
+fn headers(game: betr.core.GameId) -> Vec<str> fails { LiveResultsError } {
+    let out = Vec.new<str>()
+    match game {
+        .SicBo => {
+            out.push("Round #"); out.push("Date"); out.push("Time"); out.push("Timestamp"); out.push("Session ID")
+            out.push("Die 1"); out.push("Die 2"); out.push("Die 3"); out.push("Total Sum"); out.push("Result"); out.push("Triple"); out.push("Round ID")
+        }
+        .Kickoff => {
+            out.push("Round #"); out.push("Date"); out.push("Time"); out.push("Timestamp"); out.push("Session ID")
+            out.push("Red Die"); out.push("Blue Die"); out.push("Result"); out.push("Score Hit"); out.push("Round ID")
+        }
+        .TeenPatti => {
+            out.push("Round #"); out.push("Date"); out.push("Time"); out.push("Timestamp"); out.push("Session ID")
+            out.push("Winner"); out.push("Cards / Details"); out.push("Round ID")
+        }
+        .Baccarat => fail LiveResultsError.Invalid
+    }
+    out
+}
+
+fn raw_equal(a: betr.core.Raw, b: betr.core.Raw) -> bool {
+    match a {
+        .Dice(ad) => match b {
+            .Dice(bd) => {
+                if ad.len() != bd.len() { return false }
+                for i in 0..ad.len() { if ad[i] != bd[i] { return false } }
+                true
+            }
+            _ => false
+        }
+        .Winner(aw) => match b { .Winner(bw) => aw == bw, _ => false }
+        .SicBoWinner { w: aw, total: at } => match b { .SicBoWinner { w: bw, total: bt } => aw == bw && at == bt, _ => false }
+        .Cards { cards: ac, order: ao } => match b {
+            .Cards { cards: bc, order: bo } => {
+                if ao != bo || ac.len() != bc.len() { return false }
+                for i in 0..ac.len() { if ac[i] != bc[i] { return false } }
+                true
+            }
+            _ => false
+        }
+    }
+}
+
+fn normalize(game: betr.core.GameId, entry: betr.core.Entry) -> ResultEntry fails { LiveResultsError } {
+    if !betr.core.is_stamp(entry.t) || entry.t.to_u64().to_f64() != entry.t || !betr.core.valid_id(entry.s) { fail LiveResultsError.Invalid }
+    if game != .Kickoff && entry.score_hit is .Some(_) { fail LiveResultsError.Invalid }
+    let raw = try { betr.core.raw_entry(entry.raw, game)? } catch { betr.core.DataError { .. } => fail LiveResultsError.Invalid }
+    let supported_raw = match game {
+        .SicBo => match raw { .Dice(_) => true, .SicBoWinner { .. } => true, _ => false }
+        .Kickoff => match raw { .Dice(_) => true, .Winner(_) => true, _ => false }
+        .TeenPatti => match raw { .Cards { .. } => true, .Winner(_) => true, _ => false }
+        .Baccarat => false
+    }
+    if !supported_raw { fail LiveResultsError.Invalid }
+    let round: Option<str> = if entry.screen is .Some(screen) {
+        let clean = try { betr.core.screen_entry(screen)? } catch { betr.core.DataError { .. } => fail LiveResultsError.Invalid }
+        .Some(clean.round.clone())
+    } else { .None }
+    ResultEntry { t: entry.t, s: entry.s.clone(), raw: raw, round: round, score_hit: entry.score_hit == .Some(true) }
+}
+
+fn same_result(a: ResultEntry, b: ResultEntry) -> bool {
+    raw_equal(a.raw, b.raw) && a.score_hit == b.score_hit
+}
+
+fn compare_results(a: ResultEntry, b: ResultEntry) -> Ordering {
+    if a.t < b.t { .Less } else if a.t > b.t { .Greater } else { .Equal }
+}
+fn merge(game: betr.core.GameId, mut entries: Vec<betr.core.Entry>) -> Vec<ResultEntry> fails { LiveResultsError } {
+    let merged = Vec.new<ResultEntry>()
+    let seen_rounds = Set.new<str>()
+    for input in mut entries {
+        let entry = normalize(game, input)?
+        let found: Option<u64> = .None
+        for j in 0..merged.len() {
+            if merged[j].t == entry.t { found = .Some(j); break }
+        }
+        if found is .Some(index) {
+            if !same_result(merged[index], entry) { fail LiveResultsError.Conflict }
+            if merged[index].round is .None && entry.round is .Some(round) {
+                if !seen_rounds.insert(round.clone()) { fail LiveResultsError.Invalid }
+                let kept_s = merged[index].s.clone()
+                let kept_raw = merged[index].raw.clone()
+                merged[index] = ResultEntry { t: entry.t, s: kept_s, raw: kept_raw, round: .Some(round.clone()), score_hit: entry.score_hit }
+            }
+        } else {
+            if entry.round is .Some(round) && !seen_rounds.insert(round.clone()) { fail LiveResultsError.Invalid }
+            merged.push(entry)
+        }
+    }
+    merged.sort_by(compare_results)
+    merged
+}
+
+fn put2(mut out: str, value: u64) {
+    if value < 10u64 { out.push("0") }
+    std.text.push_u64(mut out, value)
+}
+
+fn utc_parts(t: f64) -> (str, str) {
+    let ms = t.to_u64()
+    let days = ms / 86400000u64
+    let day_ms = ms % 86400000u64
+    let z = days + 719468u64
+    let era = z / 146097u64
+    let doe = z - era * 146097u64
+    let yoe = (doe - doe / 1460u64 + doe / 36524u64 - doe / 146096u64) / 365u64
+    let year = yoe + era * 400u64
+    let doy = doe - (365u64 * yoe + yoe / 4u64 - yoe / 100u64)
+    let mp = (5u64 * doy + 2u64) / 153u64
+    let day = doy - (153u64 * mp + 2u64) / 5u64 + 1u64
+    let month = if mp < 10u64 { mp + 3u64 } else { mp - 9u64 }
+    let year = year + if month <= 2u64 { 1u64 } else { 0u64 }
+    let date = ""
+    std.text.push_u64(mut date, year); date.push("-"); put2(mut date, month); date.push("-"); put2(mut date, day)
+    let seconds = day_ms / 1000u64
+    let time = ""
+    put2(mut time, seconds / 3600u64); time.push(":"); put2(mut time, (seconds / 60u64) % 60u64); time.push(":"); put2(mut time, seconds % 60u64)
+    (date, time)
+}
+
+fn cell_text(value: str) -> CellValue { CellValue.String { value: value.clone() } }
+fn cell_num(value: f64) -> CellValue { CellValue.Number { value: value } }
+fn cell_blank() -> CellValue { CellValue.Blank }
+
+fn card_list(cards: Vec<str>, start: u64, alternating: bool) -> str {
+    let out = ""
+    for i in 0..3u64 {
+        if i > 0u64 { out.push(" ") }
+        let index = if alternating { start + i * 2u64 } else { start + i }
+        out.push(cards[index])
+    }
+    out
+}
+
+fn mapped_row(game: betr.core.GameId, entry: ResultEntry, round_no: u64) -> Vec<CellValue> fails { LiveResultsError } {
+    let (date, time) = utc_parts(entry.t)
+    let row = Vec.new<CellValue>()
+    row.push(cell_num(round_no.to_f64())); row.push(cell_text(date)); row.push(cell_text(time)); row.push(cell_num(entry.t)); row.push(cell_text(entry.s))
+    match game {
+        .SicBo => {
+            let outcome = betr.core.sicbo_outcome(entry.raw)
+            match entry.raw {
+                .Dice(dice) => for i in 0..3u64 { row.push(cell_num(dice[i].to_f64())) }
+                .SicBoWinner { w: _, total: _ } => { row.push(cell_blank()); row.push(cell_blank()); row.push(cell_blank()) }
+                _ => fail LiveResultsError.Invalid
+            }
+            row.push(cell_num(outcome.total.unwrap_or(0u8).to_f64()))
+            row.push(cell_text(if outcome.side == .Some(.A) { "BIG" } else { "SMALL" }))
+            row.push(cell_text(if outcome.triple { "Yes" } else { "No" }))
+            row.push(if entry.round is .Some(round) { cell_text(round) } else { cell_blank() })
+        }
+        .Kickoff => {
+            let outcome = betr.core.kickoff_outcome(entry.raw)
+            match entry.raw {
+                .Dice(dice) => { row.push(cell_num(dice[0].to_f64())); row.push(cell_num(dice[1].to_f64())) }
+                .Winner(_) => { row.push(cell_blank()); row.push(cell_blank()) }
+                _ => fail LiveResultsError.Invalid
+            }
+            row.push(cell_text(if outcome.tie { "DRAW" } else if outcome.side == .Some(.A) { "RED" } else { "BLUE" }))
+            row.push(cell_text(if entry.score_hit { "Yes" } else { "No" }))
+            row.push(if entry.round is .Some(round) { cell_text(round) } else { cell_blank() })
+        }
+        .TeenPatti => {
+            let outcome = betr.core.teenpatti_outcome(entry.raw)
+            row.push(cell_text(if outcome.side == .Some(.A) { "Player A" } else if outcome.side == .Some(.B) { "Player B" } else { "Tie" }))
+            match entry.raw {
+                .Winner(_) => row.push(cell_text("Quick entry"))
+                .Cards { cards, order } => {
+                    let alternating = order == .Alternating
+                    let a = card_list(cards, 0u64, alternating)
+                    let b = if alternating {
+                        let picked = Vec.new<str>(); picked.push(cards[1].clone()); picked.push(cards[3].clone()); picked.push(cards[5].clone()); card_list(picked, 0u64, false)
+                    } else { card_list(cards, 3u64, false) }
+                    row.push(cell_text(""))
+                    let details = ""
+                    details.push(if order == .Alternating { "Alternating — A: " } else { "Grouped — A: " }); details.push(a); details.push(" | B: "); details.push(b)
+                    row[row.len() - 1u64] = cell_text(details)
+                }
+                _ => fail LiveResultsError.Invalid
+            }
+            row.push(if entry.round is .Some(round) { cell_text(round) } else { cell_blank() })
+        }
+        .Baccarat => fail LiveResultsError.Invalid
+    }
+    row
+}
+fn text_is(value: CellValue, expected: str) -> bool {
+    match value { .String { value: text } => text == expected, _ => false }
+}
+
+fn number_is(value: CellValue, expected: f64) -> bool {
+    match value { .Number { value: number } => number == expected, _ => false }
+}
+
+fn is_blank(value: CellValue) -> bool {
+    match value { .Blank => true, _ => false }
+}
+
+fn rows_equal(a: Vec<CellValue>, b: Vec<CellValue>) -> bool {
+    if a.len() != b.len() { return false }
+    for i in 0..a.len() {
+        let equal = match a[i] {
+            .Blank => is_blank(b[i])
+            .String { value } => text_is(b[i], value)
+            .Number { value } => number_is(b[i], value)
+            .Formula { .. } => false
+        }
+        if !equal { return false }
+    }
+    true
+}
+
+fn u64_cell(value: CellValue) -> u64 fails { LiveResultsError } {
+    match value {
+        .Number { value: number } => {
+            if !std.f64.is_finite(number) || number < 0.0 || number > 8640000000000000.0 { fail LiveResultsError.InvalidWorkbook }
+            let integer = number.to_u64()
+            if integer.to_f64() != number { fail LiveResultsError.InvalidWorkbook }
+            integer
+        }
+        _ => fail LiveResultsError.InvalidWorkbook
+    }
+}
+
+fn string_cell(value: CellValue) -> str fails { LiveResultsError } {
+    match value {
+        .String { value: text } => text.clone()
+        _ => fail LiveResultsError.InvalidWorkbook
+    }
+}
+
+fn optional_text(value: CellValue) -> Option<str> {
+    match value {
+        .String { value: text } => if text.is_empty() { .None } else { .Some(text.clone()) }
+        .Blank => .None
+        _ => .None
+    }
+}
+
+fn decode_entry(game: betr.core.GameId, input: Vec<CellValue>, index: u64) -> betr.core.Entry fails { LiveResultsError } {
+    let expected = headers(game)?
+    if input.len() > expected.len() { fail LiveResultsError.InvalidWorkbook }
+    let row = Vec.with_capacity<CellValue>(expected.len())
+    for i in 0..expected.len() { row.push(input.get_cloned(i).unwrap_or(CellValue.Blank)) }
+    if u64_cell(row[0])? != index + 1u64 { fail LiveResultsError.InvalidWorkbook }
+    let t = match row[3] { .Number { value } => value, _ => fail LiveResultsError.InvalidWorkbook }
+    if !betr.core.is_stamp(t) || t.to_u64().to_f64() != t { fail LiveResultsError.InvalidWorkbook }
+    let session = string_cell(row[4])?
+    let round = optional_text(row[expected.len() - 1u64])
+    let raw: betr.core.Raw = .Winner(.Tie)
+    let score: Option<bool> = .None
+    if game == .SicBo {
+        if is_blank(row[5]) && is_blank(row[6]) && is_blank(row[7]) {
+            let result = string_cell(row[9])?
+            let triple = string_cell(row[10])?
+            let total = u64_cell(row[8])?.to_u8()
+            raw = .SicBoWinner { w: if triple == "Yes" { .Tie } else if result == "BIG" { .A } else if result == "SMALL" { .B } else { fail LiveResultsError.InvalidWorkbook }, total: total }
+        } else {
+            if is_blank(row[5]) || is_blank(row[6]) || is_blank(row[7]) { fail LiveResultsError.InvalidWorkbook }
+            let a = u64_cell(row[5])?.to_u8()
+            let b = u64_cell(row[6])?.to_u8()
+            let c = u64_cell(row[7])?.to_u8()
+            raw = .Dice([a, b, c])
+        }
+    } else if game == .Kickoff {
+        let red_blank = is_blank(row[5])
+        let blue_blank = is_blank(row[6])
+        let result = string_cell(row[7])?
+        score = .Some(string_cell(row[8])? == "Yes")
+        if red_blank && blue_blank {
+            raw = .Winner(if result == "RED" { .A } else if result == "BLUE" { .B } else if result == "DRAW" { .Tie } else { fail LiveResultsError.InvalidWorkbook })
+        } else if !red_blank && !blue_blank {
+            raw = .Dice([u64_cell(row[5])?.to_u8(), u64_cell(row[6])?.to_u8()])
+        } else { fail LiveResultsError.InvalidWorkbook }
+    } else if game == .TeenPatti {
+        let winner = string_cell(row[5])?
+        let detail = string_cell(row[6])?
+        if detail == "Quick entry" {
+            raw = .Winner(if winner == "Player A" { .A } else if winner == "Player B" { .B } else if winner == "Tie" { .Tie } else { fail LiveResultsError.InvalidWorkbook })
+        } else {
+            let alternating = detail.starts_with("Alternating — A: ")
+            let grouped = detail.starts_with("Grouped — A: ")
+            if !alternating && !grouped { fail LiveResultsError.InvalidWorkbook }
+            let prefix_len = if alternating { "Alternating — A: ".len() } else { "Grouped — A: ".len() }
+            let body = detail[prefix_len..detail.len()].clone()
+            let sides = body.split(" | B: ")
+            if sides.len() != 2u64 { fail LiveResultsError.InvalidWorkbook }
+            let a = sides[0].split(" ")
+            let b = sides[1].split(" ")
+            if a.len() != 3u64 || b.len() != 3u64 { fail LiveResultsError.InvalidWorkbook }
+            let cards = Vec.new<str>()
+            if alternating {
+                for i in 0..3u64 { cards.push(a[i].clone()); cards.push(b[i].clone()) }
+                raw = .Cards { cards: cards, order: .Alternating }
+            } else {
+                for i in 0..3u64 { cards.push(a[i].clone()) }
+                for i in 0..3u64 { cards.push(b[i].clone()) }
+                raw = .Cards { cards: cards, order: .Grouped }
+            }
+        }
+    } else { fail LiveResultsError.Invalid }
+    let cfg = betr.core.default_config(game)
+    let entry = betr.core.Entry {
+        t: t, s: session, raw: raw, cfg: cfg, nb: .None,
+        screen: if round is .Some(id) { .Some(betr.core.ScreenEntry { round: id.clone(), captured_at: t, confidence: 80.0, result: "Recorded result" }) } else { .None },
+        wager: .None, score_hit: score, manual_amount: .None
+    }
+    let normalized = normalize(game, entry)?
+    let actual = mapped_row(game, normalized, index + 1u64)?
+    if !rows_equal(actual, row) { fail LiveResultsError.InvalidWorkbook }
+    entry
+}
+
+fn existing_entries(game: betr.core.GameId, book: Workbook, sheet: str) -> Vec<betr.core.Entry> fails { LiveResultsError, zip.Error, xml.Error, std.Overflow, std.Malformed } {
+    let rows = Workbook.read_rows(book, sheet)?
+    let expected = headers(game)?
+    if rows.is_empty() || rows[0].len() != expected.len() { fail LiveResultsError.InvalidWorkbook }
+    for i in 0..expected.len() {
+        if !text_is(rows[0][i], expected[i]) { fail LiveResultsError.InvalidWorkbook }
+    }
+    let entries = Vec.new<betr.core.Entry>()
+    for i in 1u64..rows.len() {
+        let row = rows.get_cloned(i) ?? fail LiveResultsError.InvalidWorkbook
+        entries.push(decode_entry(game, row, i - 1u64)?)
+    }
+    entries
+}
+
+fn widths(game: betr.core.GameId) -> Vec<f64> fails { LiveResultsError } {
+    let out = Vec.new<f64>()
+    match game {
+        .SicBo => { out.push(11.0); out.push(13.0); out.push(12.0); out.push(20.0); out.push(24.0); out.push(9.0); out.push(9.0); out.push(9.0); out.push(12.0); out.push(11.0); out.push(10.0); out.push(18.0) }
+        .Kickoff => { out.push(11.0); out.push(13.0); out.push(12.0); out.push(20.0); out.push(24.0); out.push(11.0); out.push(11.0); out.push(12.0); out.push(11.0); out.push(18.0) }
+        .TeenPatti => { out.push(11.0); out.push(13.0); out.push(12.0); out.push(20.0); out.push(24.0); out.push(14.0); out.push(52.0); out.push(18.0) }
+        .Baccarat => fail LiveResultsError.Invalid
+    }
+    out
+}
+
+fn cell_rows(game: betr.core.GameId, mut entries: Vec<ResultEntry>) -> Vec<Vec<CellValue>> fails { LiveResultsError } {
+    let rows = Vec.new<Vec<CellValue>>()
+    let header = Vec.new<CellValue>()
+    for item in headers(game)? { header.push(cell_text(item)) }
+    rows.push(header)
+    let index: u64 = 0u64
+    for entry in mut entries {
+        rows.push(mapped_row(game, entry, index + 1u64)?)
+        index += 1u64
+    }
+    rows
+}
+
+fn build_book(game: betr.core.GameId, mut entries: Vec<ResultEntry>) -> Workbook fails { LiveResultsError, zip.Error, xml.Error, std.Overflow, std.Malformed } {
+    let sheet = sheet_name(game)?
+    let count = entries.len()
+    let book = Workbook.new()
+    Workbook.add_sheet(mut book, sheet)?
+    Workbook.replace_rows(mut book, sheet, cell_rows(game, mut entries)?)?
+    let cols = widths(game)?
+    for i in 0..cols.len() { Workbook.set_column_width(mut book, sheet, i + 1u64, cols[i])? }
+    Workbook.freeze_top_row(mut book, sheet)?
+    Workbook.set_auto_filter(mut book, sheet, "A1:${column_letters(headers(game)?.len())?}${count + 1u64}")?
+    Workbook.style_header(mut book, sheet)?
+    book
+}
+
+fn column_letters(n: u64) -> str fails { std.Malformed } {
+    let remaining = n
+    let out = std.bytes.Bytes.new()
+    while remaining > 0u64 {
+        remaining -= 1u64
+        let first: u32 = 'A'
+        out.push_byte((first + (remaining % 26u64).to_u32()).to_u8())
+        remaining /= 26u64
+    }
+    let text = out.to_str()?
+    let reversed = std.bytes.Bytes.new()
+    for i in 0..text.len() { reversed.push_byte(text.byte(text.len() - i - 1u64)) }
+    reversed.to_str()?
+}
+
+fn decode_book(game: betr.core.GameId, path: str) -> Vec<betr.core.Entry> needs { std.sys.Fs } fails { LiveResultsError } {
+    let bytes = try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => fail LiveResultsError.Io }
+    let book = try { read(bytes.view_of())? } catch { _ => fail LiveResultsError.InvalidWorkbook }
+    let expected = sheet_name(game)?
+    if book.sheets.is_empty() { fail LiveResultsError.InvalidWorkbook }
+    let name = book.sheets[0].name.clone()
+    for candidate in book.sheets { if candidate.name == expected { name = candidate.name.clone(); break } }
+    try { existing_entries(game, book, name)? } catch {
+        LiveResultsError.Invalid => fail LiveResultsError.InvalidWorkbook
+        LiveResultsError.Conflict => fail LiveResultsError.Conflict
+        LiveResultsError.InvalidWorkbook => fail LiveResultsError.InvalidWorkbook
+        LiveResultsError.Io => fail LiveResultsError.Io
+        LiveResultsError.Ods => fail LiveResultsError.Ods
+        _ => fail LiveResultsError.InvalidWorkbook
+    }
+}
+fn file_base(game: betr.core.GameId) -> str fails { LiveResultsError } {
+    match game {
+        .SicBo => "Sic_Bo_Results"
+        .Kickoff => "The_Kickoff_Results"
+        .TeenPatti => "Teen_Patti_Results"
+        .Baccarat => fail LiveResultsError.Invalid
+    }
+}
+
+fn path_exists(path: str) -> bool needs { std.sys.Fs } fails { LiveResultsError } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => fail LiveResultsError.Io }
+}
+
+fn remove_if_exists(path: str) needs { std.sys.Fs } fails { LiveResultsError } {
+    if path_exists(path)? {
+        try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => fail LiveResultsError.Io }
+    }
+}
+
+fn sync_path(path: str, how: std.sys.OpenHow) needs { std.sys.Fs } fails { LiveResultsError } {
+    let fd = try { std.sys.Fs.open(path, how)? } catch { std.sys.IoError { .. } => fail LiveResultsError.Io }
+    let synced = try { std.sys.Fs.sync(fd, .Stable)?; true } catch { std.sys.IoError { .. } => false }
+    let closed = try { std.sys.Fs.close(move fd)?; true } catch { std.sys.IoError { .. } => false }
+    if !synced || !closed { fail LiveResultsError.Io }
+}
+
+struct PublishPaths {
+    xlsx: str
+    ods: str
+    staged_xlsx: str
+    staged_ods: str
+    backup_xlsx: str
+    backup_ods: str
+}
+
+priv fn restore_pair(paths: PublishPaths, had_xlsx: bool, had_ods: bool, fresh_xlsx: bool, fresh_ods: bool) -> bool needs { std.sys.Fs } {
+    let removed_x = true
+    let removed_o = true
+    let restored_x = true
+    let restored_o = true
+    if fresh_xlsx { removed_x = try { std.sys.Fs.remove(paths.xlsx)?; true } catch { std.sys.IoError { .. } => false } }
+    if fresh_ods { removed_o = try { std.sys.Fs.remove(paths.ods)?; true } catch { std.sys.IoError { .. } => false } }
+    if had_xlsx { restored_x = try { std.sys.Fs.rename(paths.backup_xlsx, paths.xlsx)?; true } catch { std.sys.IoError { .. } => false } }
+    if had_ods { restored_o = try { std.sys.Fs.rename(paths.backup_ods, paths.ods)?; true } catch { std.sys.IoError { .. } => false } }
+    removed_x && removed_o && restored_x && restored_o
+}
+
+fn publish_pair(results_dir: str, paths: PublishPaths) needs { std.sys.Fs } fails { LiveResultsError } {
+    let had_xlsx = path_exists(paths.xlsx)?
+    let had_ods = path_exists(paths.ods)?
+    remove_if_exists(paths.backup_xlsx)?
+    remove_if_exists(paths.backup_ods)?
+    let moved_xlsx = false
+    let moved_ods = false
+    let fresh_xlsx = false
+    let fresh_ods = false
+    let ok = try {
+        if had_xlsx { std.sys.Fs.rename(paths.xlsx, paths.backup_xlsx)?; moved_xlsx = true }
+        if had_ods { std.sys.Fs.rename(paths.ods, paths.backup_ods)?; moved_ods = true }
+        std.sys.Fs.rename(paths.staged_xlsx, paths.xlsx)?; fresh_xlsx = true
+        std.sys.Fs.rename(paths.staged_ods, paths.ods)?; fresh_ods = true
+        sync_path("${results_dir}", .Read)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+        LiveResultsError.Invalid => false
+        LiveResultsError.Conflict => false
+        LiveResultsError.InvalidWorkbook => false
+        LiveResultsError.Io => false
+        LiveResultsError.Ods => false
+    }
+    if !ok {
+        let _restored = restore_pair(paths, moved_xlsx, moved_ods, fresh_xlsx, fresh_ods)
+        fail LiveResultsError.Io
+    }
+    remove_if_exists(paths.backup_xlsx)?
+    remove_if_exists(paths.backup_ods)?
+}
+
+fn sync_locked(results_dir: str, game: betr.core.GameId, entries: Vec<betr.core.Entry>) needs { std.sys.Fs, std.sys.Process } fails { LiveResultsError } {
+    let base = file_base(game)?
+    let xlsx = "${results_dir}/${base}.xlsx"
+    let ods = "${results_dir}/${base}.ods"
+    let existing = if path_exists(xlsx)? {
+        decode_book(game, xlsx)?
+    } else if path_exists(ods)? {
+        try { ods_to_xlsx(ods, results_dir)? } catch { _ => fail LiveResultsError.Ods }
+        decode_book(game, xlsx)?
+    } else { Vec.new<betr.core.Entry>() }
+    let combined = Vec.with_capacity<betr.core.Entry>(existing.len() + entries.len())
+    for i in 0..existing.len() { combined.push(existing[i].clone()) }
+    for i in 0..entries.len() { combined.push(entries[i].clone()) }
+    let merged = merge(game, mut combined)?
+    let book = try { build_book(game, mut merged)? } catch { _ => fail LiveResultsError.InvalidWorkbook }
+    let staged_xlsx = "${results_dir}/.${base}.pending.xlsx"
+    let staged_ods = "${results_dir}/.${base}.pending.ods"
+    let backup_xlsx = "${results_dir}/.${base}.backup.xlsx"
+    let backup_ods = "${results_dir}/.${base}.backup.ods"
+    remove_if_exists(staged_xlsx)?
+    remove_if_exists(staged_ods)?
+    let bytes = Workbook.write(book)
+    try { std.sys.Fs.write(staged_xlsx, bytes)? } catch { std.sys.IoError { .. } => fail LiveResultsError.Io }
+    sync_path(staged_xlsx, .ReadWriteNoFollow)?
+    try { xlsx_to_ods(staged_xlsx, results_dir)? } catch { _ => fail LiveResultsError.Ods }
+    if !path_exists(staged_ods)? { fail LiveResultsError.Ods }
+    sync_path(staged_ods, .ReadWriteNoFollow)?
+    publish_pair(results_dir, PublishPaths { xlsx: xlsx, ods: ods, staged_xlsx: staged_xlsx, staged_ods: staged_ods, backup_xlsx: backup_xlsx, backup_ods: backup_ods })?
+}
+
+pub fn sync_game(results_dir: str, game: betr.core.GameId, entries: Vec<betr.core.Entry>) needs { std.sys.Fs, std.sys.Process } fails { LiveResultsError } {
+    let _ = sheet_name(game)?
+    try { std.sys.Fs.make_dir_all(results_dir)? } catch { std.sys.IoError { .. } => fail LiveResultsError.Io }
+    let lock = "${results_dir}/.live-results.lock"
+    let fd = try { std.sys.Fs.open(lock, .CreateNew)? } catch { std.sys.IoError { .. } => fail LiveResultsError.Io }
+    let operation: Result<(), LiveResultsError> = try { sync_locked(results_dir, game, entries)?; .Ok(()) } catch {
+        LiveResultsError.Invalid => .Err(LiveResultsError.Invalid)
+        LiveResultsError.Conflict => .Err(LiveResultsError.Conflict)
+        LiveResultsError.InvalidWorkbook => .Err(LiveResultsError.InvalidWorkbook)
+        LiveResultsError.Io => .Err(LiveResultsError.Io)
+        LiveResultsError.Ods => .Err(LiveResultsError.Ods)
+    }
+    let released = try { std.sys.Fs.close(move fd)?; true } catch { std.sys.IoError { .. } => false }
+    let removed = try { std.sys.Fs.remove(lock)?; true } catch { std.sys.IoError { .. } => false }
+    match operation {
+        .Ok(_) => if !released || !removed { fail LiveResultsError.Io }
+        .Err(error) => fail error
+    }
+}

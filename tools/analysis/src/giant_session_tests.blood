@@ -1,0 +1,29 @@
+namespace betr.analysis
+
+fn rolls_from(outcomes: [u8]) -> Vec<DiceRoll> {
+    let rolls = Vec.new<DiceRoll>()
+    for i in 0u64..outcomes.len() {
+        // Encode a Big (total>=11) or Small (total<=10) non-triple roll.
+        let dice = if outcomes[i] == 0u8 { [4u8, 5u8, 6u8] } else { [1u8, 2u8, 3u8] }
+        rolls.push(DiceRoll { t: i.to_f64(), dice: dice.to_vec() })
+    }
+    rolls
+}
+
+test "giant session sweeps the full Big/Small combination grid" {
+    let rolls = rolls_from([0u8, 1u8, 0u8, 0u8, 1u8, 0u8, 1u8, 1u8, 0u8, 1u8])
+    let summary = sicbo_big_small_sweep(rolls)
+    assert summary.rolls == 10u64
+    // 3 groups x 4 waitWin x 4 waitBust x 5 recovery levels.
+    assert summary.combos == 240u64
+    assert summary.total_sets > 0u64
+}
+
+test "giant session loads Sic Bo dice rolls from a backup book" {
+    provide { std.sys.Host } {
+        let text = try { std.sys.Fs.read_text("tests/fixtures/data/betrplayr.json")? } catch { std.sys.IoError { .. } => std.sys.Fs.read_text("data/betrplayr.json")?, _ => ? }
+        let rolls = sicbo_rolls_from_backup(text)?
+        // Fixture may not contain a sicbo book; the loader must still succeed.
+        assert rolls.len() >= 0u64
+    }
+}

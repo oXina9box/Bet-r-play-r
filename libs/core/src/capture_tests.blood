@@ -1,0 +1,43 @@
+namespace betr.core
+
+test "round clock rotates once after stable banner absence" {
+    let c = round_clock(Vec.new<Entry>(), 1000u64)
+    let first = read_round_clock(c, .Some(true), 1000u64)
+    assert first.round is .Some(id) && id == "1000"
+    let absent = read_round_clock(first.clock, .Some(false), 1100u64)
+    assert absent.round == first.round
+    let still = read_round_clock(absent.clock, .Some(false), 2599u64)
+    assert still.round == first.round
+    let next = read_round_clock(still.clock, .Some(false), 2600u64)
+    assert next.round is .Some(id2) && id2 == "2600"
+    assert read_round_clock(next.clock.clone(), .Some(false), 9000u64).round == next.round
+    assert read_round_clock(next.clock, .None, 10000u64).round == next.round
+}
+
+test "stable wager changes invalidate prior evidence and expire" {
+    let observed: Wager = .Observed { currency: "GC", bets: [WagerBet { market: "A", amount: 50.0 }] }
+    let state = track_wagers(WagerTracker {}, .Some("1881576828"), .Some(observed.clone()), 0u64)
+    assert state.stable.is_empty()
+    let stable = track_wagers(state, .Some("1881576828"), .Some(observed), 1500u64)
+    assert stable.stable.len() == 1u64
+    let changed: Wager = .Observed { currency: "GC", bets: [WagerBet { market: "A", amount: 100.0 }] }
+    let restarted = track_wagers(stable, .Some("1881576828"), .Some(changed), 2000u64)
+    assert restarted.stable.is_empty()
+    let expired = track_wagers(restarted, .None, .Some(.Unknown), 122001u64)
+    assert expired.stable.is_empty()
+}
+
+test "tracker requires valid matching stable observations and rejects duplicates" {
+    let raw: Raw = .Dice([6u8, 4u8, 6u8])
+    let observation = CaptureObservation { round: "1881576828", confidence: 94.0, raw: raw.clone(), result: .A, source: "cards", result_text: "BIG 16" }
+    let (pending_tracker, pending) = read_tracker(new_tracker(), .Some(observation.clone()), .SicBo, Vec.new<Entry>(), 100u64)
+    assert pending.status == .Pending
+    let (_, ready) = read_tracker(pending_tracker, .Some(observation.clone()), .SicBo, Vec.new<Entry>(), 1600u64)
+    assert ready.status == .Ready && ready.entry is .Some(e) && e.round == observation.round
+    let prior = Entry { t: 1.0, s: "s1", raw: raw.clone(), cfg: Config {}, nb: .None, screen: ready.entry, wager: .None, score_hit: .None, manual_amount: .None }
+    assert read_tracker(new_tracker(), .Some(observation.clone()), .SicBo, [prior], 2000u64).1.status == .Duplicate
+    let invalid = CaptureObservation { round: "bad", confidence: 50.0, raw, result: .A, source: "cards", result_text: "BIG 16" }
+    assert read_tracker(new_tracker(), .Some(invalid), .SicBo, Vec.new<Entry>(), 1u64).1.status == .Review
+    let mismatch = CaptureObservation { round: observation.round, confidence: 90.0, raw: .Dice([1u8, 2u8, 3u8]), result: .A, source: "cards", result_text: "BIG 16" }
+    assert read_tracker(new_tracker(), .Some(mismatch), .SicBo, Vec.new<Entry>(), 1u64).1.status == .Review
+}

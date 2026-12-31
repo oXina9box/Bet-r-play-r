@@ -1,0 +1,49 @@
+namespace betr.core
+
+test "vision result labels and totals are exact" {
+    assert parse_result(.TeenPatti, " player a ") is .Some(a) && a.side == .Some(.A)
+    assert parse_result(.TeenPatti, "PLAYER B") is .Some(b) && b.side == .Some(.B)
+    assert parse_result(.TeenPatti, "TIE") is .Some(t) && t.side is .None
+    assert parse_result(.Baccarat, "PLAYER") is .Some(p) && p.side == .Some(.A)
+    assert parse_result(.Baccarat, "BANKER") is .Some(bk) && bk.side == .Some(.B)
+    assert parse_result(.Kickoff, "blue wins") is .Some(bl) && bl.side == .Some(.B)
+    assert parse_result(.Kickoff, "draw") is .Some(d) && d.side is .None
+    assert parse_result(.SicBo, "BIG 16") is .Some(big) && big.side == .Some(.A) && big.total == .Some(16u8)
+    assert parse_result(.SicBo, "SMALL 4") is .Some(small) && small.side == .Some(.B)
+    assert parse_result(.SicBo, "ANY TRIPLE 12") is .Some(any_triple) && any_triple.triple && any_triple.total == .Some(12u8)
+    assert parse_result(.SicBo, "TRIPLE 12") is .Some(triple) && triple.triple && triple.total == .Some(12u8)
+    assert parse_result(.SicBo, "BIG 8") is .None
+    assert parse_result(.SicBo, "TRIPLE 10") is .None
+    assert parse_result(.SicBo, "ANY TRIPLE") is .Some(_)
+    assert parse_result(.SicBo, "TRIPLE") is .Some(_)
+    assert parse_result(.SicBo, "BIG") is .None
+}
+
+test "round IDs require one ID tied to a clock" {
+    assert parse_round("03 Nov 2026 04:59:58 · 1881576929") is .Some(id) && id == "1881576929"
+    assert parse_round("04:59:58. 1881576828\nLast win GC 0 Coins GC 3,230.04") is .Some(id) && id == "1881576828"
+    assert parse_round("1881576929") is .None
+    assert parse_round("04:59:58 · 1881576929 1881576930") is .None
+}
+
+test "Sic Bo history and money reject malformed values" {
+    assert parse_sicbo_history(" 16 6 4 6 ") is .Some(row) && row.total == 16u8 && row.dice[0] == 6u8
+    assert parse_sicbo_history("16 6 4 5") is .None
+    assert parse_sicbo_history("18 6 6 6") is .Some(_)
+    assert parse_money("GC 3,230.04") is .Some(gc) && gc.amount == 3230.04 && gc.currency == "GC"
+    assert parse_money("SC 0") is .Some(sc) && sc.amount == 0.0
+    assert parse_money("$50.00") is .Some(usd) && usd.amount == 50.0 && usd.currency == "USD"
+    assert parse_money("GC 3,23.00") is .None
+    assert parse_money("GC 1.001") is .None
+    assert parse_money("GC .5") is .None
+    assert parse_money("GC 50.") is .None
+    assert parse_money("50") is .None
+}
+
+test "safe image shape and conservative die read" {
+    let invalid = Image { width: 6u64, height: 6u64, data: Vec.filled<u8>(143u64, 255u8) }
+    assert !valid_image(invalid)
+    let safe = Image { width: 6u64, height: 6u64, data: Vec.filled<u8>(144u64, 255u8) }
+    assert valid_image(safe)
+    assert read_die(safe) is .None
+}

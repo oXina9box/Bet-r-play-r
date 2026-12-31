@@ -1,0 +1,172 @@
+namespace betr.core
+
+@derive(Copy)
+pub struct BaccaratTableau {
+    pub side: Option<Side> = .None
+    pub score_a: u8 = 0u8
+    pub score_b: u8 = 0u8
+    pub natural: bool = false
+    pub complete: bool = false
+    pub next_player: Option<bool> = .None
+}
+
+pub fn sicbo_outcome(raw: Raw) -> Outcome {
+    match raw {
+        .Dice(dice) => {
+            if dice.len() != 3u64 { return Outcome {} }
+            let total = dice[0] + dice[1] + dice[2]
+            let triple = dice[0] == dice[1] && dice[1] == dice[2]
+            Outcome { side: .Some(if total >= 11u8 { .A } else { .B }), loss_all: triple, total: .Some(total), triple: triple }
+        }
+        .SicBoWinner { w, total } => {
+            let triple = w == .Tie
+            let side: Side = if triple { if total >= 11u8 { .A } else { .B } } else if w == .A { .A } else { .B }
+            Outcome { side: .Some(side), loss_all: triple, total: .Some(total), triple: triple }
+        }
+        .Winner(w) => Outcome { side: .Some(if w == .A { .A } else { .B }), loss_all: w == .Tie, triple: w == .Tie }
+        _ => Outcome {}
+    }
+}
+
+pub fn kickoff_outcome(raw: Raw) -> Outcome {
+    match raw {
+        .Dice(dice) => {
+            if dice.len() != 2u64 { return Outcome {} }
+            let red = dice[0]
+            let blue = dice[1]
+            let tie = red == blue
+            Outcome { side: if tie { .None } else { .Some(if red > blue { .A } else { .B }) }, loss_all: tie, red: .Some(red), blue: .Some(blue), tie: tie }
+        }
+        .Winner(w) => {
+            let tie = w == .Tie
+            Outcome { side: if tie { .None } else { .Some(if w == .A { .A } else { .B }) }, loss_all: tie, tie: tie }
+        }
+        _ => Outcome {}
+    }
+}
+
+fn card_rank(card: str) -> u8 {
+    let n = card.len()
+    if n < 2u64 || n > 3u64 { return 0u8 }
+    let rank = card[0..n - 1u64]
+    if rank == "A" { return 14u8 }
+    if rank == "K" { return 13u8 }
+    if rank == "Q" { return 12u8 }
+    if rank == "J" { return 11u8 }
+    if rank == "10" { return 10u8 }
+    let value = std.num.parse_u64(rank) catch { std.Malformed { .. } => 0u64, std.Overflow { .. } => 0u64 }
+    value.to_u8()
+}
+
+fn hand_rank(cards: [str]) -> Vec<u8> {
+    let values = Vec.with_capacity<u8>(3u64)
+    let flush = cards[0].byte(cards[0].len() - 1u64) == cards[1].byte(cards[1].len() - 1u64) && cards[1].byte(cards[1].len() - 1u64) == cards[2].byte(cards[2].len() - 1u64)
+    for i in 0..3u64 { values.push(card_rank(cards[i])) }
+    values.sort()
+    let a = values[2]
+    let b = values[1]
+    let c = values[0]
+    let straight: u8 = if a == 14u8 && b == 3u8 && c == 2u8 { 3u8 } else if a == b + 1u8 && b == c + 1u8 { a } else { 0u8 }
+    let out = Vec.with_capacity<u8>(4u64)
+    if a == c { out.push(6u8); out.push(a) }
+    else if straight > 0u8 && flush { out.push(5u8); out.push(straight) }
+    else if straight > 0u8 { out.push(4u8); out.push(straight) }
+    else if flush { out.push(3u8); out.push(a); out.push(b); out.push(c) }
+    else if a == b { out.push(2u8); out.push(a); out.push(c) }
+    else if b == c { out.push(2u8); out.push(b); out.push(a) }
+    else { out.push(1u8); out.push(a); out.push(b); out.push(c) }
+    out
+}
+
+fn compare_rank(a: Vec<u8>, b: Vec<u8>) -> i64 {
+    let n = if a.len() > b.len() { a.len() } else { b.len() }
+    for i in 0..n {
+        let av = if i < a.len() { a[i] } else { 0u8 }
+        let bv = if i < b.len() { b[i] } else { 0u8 }
+        if av > bv { return 1i64 }
+        if av < bv { return -1i64 }
+    }
+    0i64
+}
+
+pub fn teenpatti_outcome(raw: Raw) -> Outcome {
+    match raw {
+        .Winner(w) => Outcome { side: if w == .Tie { .None } else { .Some(if w == .A { .A } else { .B }) } }
+        .Cards { cards, order } => {
+            if cards.len() != 6u64 { return Outcome {} }
+            let a = Vec.with_capacity<str>(3u64)
+            let b = Vec.with_capacity<str>(3u64)
+            for i in 0..3u64 {
+                if order == .Alternating {
+                    a.push(cards[i * 2u64].clone())
+                    b.push(cards[i * 2u64 + 1u64].clone())
+                } else {
+                    a.push(cards[i].clone())
+                    b.push(cards[i + 3u64].clone())
+                }
+            }
+            let ra = hand_rank(a)
+            let rb = hand_rank(b)
+            let cmp = compare_rank(ra, rb)
+            Outcome { side: if cmp > 0i64 { .Some(.A) } else if cmp < 0i64 { .Some(.B) } else { .None }, ha: .Some(ra[0]), hb: .Some(rb[0]) }
+        }
+        _ => Outcome {}
+    }
+}
+
+pub fn baccarat_value(card: str) -> u8 {
+    let rank = card_rank(card)
+    if rank == 14u8 { return 1u8 }
+    if rank >= 2u8 && rank <= 9u8 { return rank }
+    0u8
+}
+
+fn baccarat_score(cards: Vec<str>) -> u8 {
+    let total: u64 = 0u64
+    for i in 0..cards.len() { total += baccarat_value(cards[i]).to_u64() }
+    (total % 10u64).to_u8()
+}
+
+pub fn baccarat_tableau(cards: Vec<str>) -> BaccaratTableau {
+    if cards.len() < 4u64 {
+        return BaccaratTableau { complete: false, next_player: .Some(cards.len() % 2u64 == 0u64) }
+    }
+    let p0 = Vec.new<str>()
+    let b0 = Vec.new<str>()
+    p0.push(cards[0].clone()); p0.push(cards[2].clone())
+    b0.push(cards[1].clone()); b0.push(cards[3].clone())
+    let ps = baccarat_score(p0)
+    let bs = baccarat_score(b0)
+    if ps >= 8u8 || bs >= 8u8 {
+        return BaccaratTableau { side: if ps > bs { .Some(.A) } else if ps < bs { .Some(.B) } else { .None }, score_a: ps, score_b: bs, natural: true, complete: true }
+    }
+    let player_draws = ps <= 5u8
+    if player_draws && cards.len() < 5u64 { return BaccaratTableau { score_a: ps, score_b: bs, complete: false, next_player: .Some(true) } }
+    let p3 = if player_draws { baccarat_value(cards[4].clone()) } else { 0u8 }
+    let banker_draws = if player_draws {
+        bs <= 2u8 || (bs == 3u8 && p3 != 8u8) || (bs == 4u8 && p3 >= 2u8 && p3 <= 7u8) || (bs == 5u8 && p3 >= 4u8 && p3 <= 7u8) || (bs == 6u8 && (p3 == 6u8 || p3 == 7u8))
+    } else { bs <= 5u8 }
+    if banker_draws && cards.len() < (if player_draws { 6u64 } else { 5u64 }) {
+        return BaccaratTableau { score_a: ps, score_b: bs, complete: false, next_player: .Some(false) }
+    }
+    let final_p = Vec.new<str>()
+    let final_b = Vec.new<str>()
+    final_p.push(cards[0].clone()); final_p.push(cards[2].clone())
+    final_b.push(cards[1].clone()); final_b.push(cards[3].clone())
+    if player_draws { final_p.push(cards[4].clone()) }
+    if banker_draws { final_b.push(cards[if player_draws { 5u64 } else { 4u64 }].clone()) }
+    let pscore = baccarat_score(final_p)
+    let bscore = baccarat_score(final_b)
+    BaccaratTableau { side: if pscore > bscore { .Some(.A) } else if pscore < bscore { .Some(.B) } else { .None }, score_a: pscore, score_b: bscore, complete: true }
+}
+
+pub fn baccarat_outcome(raw: Raw) -> Outcome {
+    match raw {
+        .Winner(w) => Outcome { side: if w == .Tie { .None } else { .Some(if w == .A { .A } else { .B }) } }
+        .Cards { cards, order: _ } => {
+            let t = baccarat_tableau(cards)
+            Outcome { side: t.side, score_a: .Some(t.score_a), score_b: .Some(t.score_b), natural: t.natural }
+        }
+        _ => Outcome {}
+    }
+}

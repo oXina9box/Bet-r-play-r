@@ -1,0 +1,64 @@
+namespace betr.web
+
+test "saving settings preserves imported screen and session evidence" {
+    let app = App { data: betr.core.create_default() }
+    let backup = "{\"v\":1,\"sites\":[{\"id\":\"shuff\",\"name\":\"Shuff\"}],\"cur\":{\"site\":\"shuff\",\"game\":\"sicbo\"},\"books\":{\"shuff:sicbo\":{\"cfg\":{\"n\":5,\"prog\":\"double\",\"unit\":0.5,\"payout\":0.95,\"waitWin\":4},\"sessions\":[{\"id\":\"original\",\"start\":100,\"endedAt\":102,\"endReason\":\"missed-roll\"}],\"entries\":[{\"t\":101,\"s\":\"original\",\"cfg\":{\"n\":5,\"prog\":\"double\",\"unit\":0.5,\"payout\":0.95,\"waitWin\":4},\"raw\":[1,2,3],\"screen\":{\"round\":\"12345678\",\"capturedAt\":101,\"confidence\":98,\"result\":\"Small\"},\"wager\":{\"status\":\"unknown\"}}]}}}"
+    assert apply_backup(mut app, backup, .Some("tag-1"))
+    app.cfg.n = 6u8
+    queue_save(mut app)
+    let book = app.data.books.get("shuff:sicbo") ?? betr.core.Book { cfg: app.cfg, sessions: [], entries: [] }
+    assert book.entries[0u64].screen is .Some(_)
+    assert book.entries[0u64].wager is .Some(.Unknown)
+    assert book.sessions[0u64].ended_at == .Some(102.0)
+    assert book.cfg.wait_win == 4u8
+}
+
+test "only one save is dispatched until its version arrives" {
+    let app = App { data: betr.core.create_default(), loaded: true, store_etag: .Some("tag-1") }
+    app.cfg.n = 6u8
+    queue_save(mut app)
+    app.cfg.n = 7u8
+    queue_save(mut app)
+    assert app.bridge_out.len() == 1u64
+    assert app.bridge_out[0u64].contains("tag-1")
+    assert app.save_dirty
+    app.bridge_out.clear()
+    app.saving = false
+    app.store_etag = .Some("tag-2")
+    send_pending_save(mut app)
+    assert app.bridge_out.len() == 1u64
+    assert app.bridge_out[0u64].contains("tag-2")
+    assert app.bridge_out[0u64].contains("\"n\":7")
+}
+
+
+test "amounts accept decimals and invalid edits leave the config intact" {
+    let app = App { data: betr.core.create_default() }
+    app.unit_field.set("0.25")
+    app.payout_field.set("0.95")
+    app.target_field.set("15.50")
+    assert apply_amounts(mut app)
+    assert app.cfg.unit == 0.25
+    assert app.cfg.payout == 0.95
+    assert app.cfg.target_profit == .Some(15.5)
+    app.payout_field.set("0")
+    assert !apply_amounts(mut app)
+    assert app.cfg.payout == 0.95
+}
+
+test "settings cycle valid wait bounds and Max Play presets" {
+    let app = App { data: betr.core.create_default(), game: .Baccarat }
+    for _ in 0u64..4u64 { cycle_wait(mut app, .Win) }
+    assert app.cfg.wait_win == 4u8
+    cycle_wait(mut app, .Win)
+    assert app.cfg.wait_win == 0u8
+    max_play(mut app)
+    assert app.cfg.n == 7u8
+    assert app.cfg.prog == .Double
+    app.game = .Kickoff
+    max_play(mut app)
+    assert app.cfg.n == 5u8
+    assert app.cfg.prog == .FibLadder
+    cycle_fib_bank(mut app)
+    assert app.cfg.fib_bank == .Some(10u8)
+}

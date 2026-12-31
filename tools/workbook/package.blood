@@ -1,0 +1,9 @@
+Package {
+    name: "betr.workbook.cli"
+    src: "src"
+    caps: [.Fs, .Process, .Env, .Stdio, .Clock]
+    deps: [
+        Dep { name: "betr.workbook", caps: [.Fs, .Process, .Env] }
+        Dep { name: "betr.core" }
+    ]
+}

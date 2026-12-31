@@ -1,0 +1,68 @@
+name: Product
+on:
+  pull_request:
+  push:
+    branches: [dev, staging, production]
+permissions:
+  contents: read
+jobs:
+  quality-gates:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          tmp="$(mktemp)"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$tmp"
+          sh "$tmp"
+          rm -f "$tmp"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: bash scripts/gates.sh
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          tmp="$(mktemp)"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$tmp"
+          sh "$tmp"
+          rm -f "$tmp"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright dependencies
+        run: |
+          npm ci --prefix tests/web
+          npx --prefix tests/web playwright install --with-deps chromium
+      - name: Build Blood server
+        run: blood build betr.server --release -o target/betr-server
+      - run: bash scripts/test-web.sh
+
+  workbook:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          tmp="$(mktemp)"
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/HEAD/tools/install/install.sh -o "$tmp"
+          sh "$tmp"
+          rm -f "$tmp"
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Install LibreOffice Calc + UNO
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libreoffice-calc python3-uno
+      - name: Build workbook CLI
+        run: blood build betr.workbook.cli.main --release -o target/betr-workbook
+      - run: bash scripts/verify-workbook.sh

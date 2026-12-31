@@ -1,0 +1,117 @@
+namespace betr.core
+
+fn history_cfg(n: u8, wait_bet: u8, wait_bust: u8) -> Config {
+    Config { n: n, prog: .Double, unit: 1.0, payout: 1.0, wait_bet: wait_bet, wait_bust: wait_bust }
+}
+
+fn history_replay(sides: Vec<Option<Side>>, cfg: Config, session: str) -> Vec<Row> {
+    let entries = Vec.with_capacity<PlayEntry>(sides.len())
+    for i in 0..sides.len() {
+        entries.push(PlayEntry { t: (i + 1u64).to_f64(), s: session.clone(), cfg: cfg, side: sides[i] })
+    }
+    run(entries, cfg).rows
+}
+
+fn history_sides(values: [Option<Side>; 6]) -> Vec<Option<Side>> {
+    let out = Vec.new<Option<Side>>()
+    for i in 0..6u64 { out.push(values[i]) }
+    out
+}
+
+test "grouping keeps factor pattern bet lane and original config" {
+    let cfg = history_cfg(4u8, 0u8, 0u8)
+    let sides = Vec.new<Option<Side>>()
+    sides.push(.Some(.A))
+    sides.push(.Some(.B))
+    sides.push(.Some(.A))
+    sides.push(.Some(.B))
+    sides.push(.Some(.A))
+    sides.push(.Some(.A))
+    let rows = history_replay(sides, cfg, "one")
+    let groups = group_rows(rows)
+    assert groups.len() == 1u64
+    assert groups[0].kind == "set"
+    assert groups[0].size == .Some(4u8)
+    assert groups[0].pattern.len() == 4u64
+    assert groups[0].factor is .Some(f) && f.role == .Factor
+    assert groups[0].bets.len() == 1u64
+    assert groups[0].status == "won"
+    assert groups[0].cfg.n == 4u8
+}
+
+test "ties stay in chronological pattern and bet lanes without becoming pattern sides" {
+    let cfg = history_cfg(4u8, 0u8, 0u8)
+    let sides = Vec.new<Option<Side>>()
+    sides.push(.None)
+    sides.push(.None)
+    sides.push(.Some(.A))
+    sides.push(.None)
+    sides.push(.Some(.B))
+    sides.push(.Some(.A))
+    sides.push(.Some(.B))
+    sides.push(.Some(.A))
+    sides.push(.Some(.B))
+    let groups = group_rows(history_replay(sides, cfg, "one"))
+    assert groups.len() == 2u64
+    assert groups[0].kind == "collect" && groups[0].rows.len() == 2u64
+    assert groups[1].kind == "set"
+    assert groups[1].pattern.len() == 5u64
+    assert groups[1].pattern[1].role == .Tie
+    assert groups[1].pattern[1].eff_side is .None
+    assert groups[1].factor is .Some(_)
+    assert groups[1].bets.len() == 1u64
+}
+
+test "factor waits are grouped and session boundaries do not join set lanes" {
+    let cfg = history_cfg(4u8, 1u8, 0u8)
+    let first = history_replay(history_sides([.Some(.A), .Some(.A), .Some(.A), .Some(.A), .Some(.A), .Some(.A)]), cfg, "first")
+    let second_entries = Vec.new<PlayEntry>()
+    second_entries.push(PlayEntry { t: 1.0, s: "second", cfg: cfg, side: .Some(.B) })
+    second_entries.push(PlayEntry { t: 2.0, s: "second", cfg: cfg, side: .Some(.B) })
+    second_entries.push(PlayEntry { t: 3.0, s: "second", cfg: cfg, side: .Some(.B) })
+    second_entries.push(PlayEntry { t: 4.0, s: "second", cfg: cfg, side: .Some(.B) })
+    let second = run(second_entries, cfg).rows
+    let all = Vec.new<Row>()
+    for i in 0..first.len() { all.push(first[i].clone()) }
+    for i in 0..second.len() { all.push(second[i].clone()) }
+    let groups = group_rows(all)
+    assert groups.len() == 2u64
+    assert groups[0].session == "first"
+    assert groups[0].waits.len() == 1u64
+    assert groups[0].status == "interrupted"
+    assert groups[1].session == "second"
+    assert groups[1].kind == "collect"
+}
+
+test "grouping preserves input rows and returns independent config values" {
+    let cfg = history_cfg(4u8, 0u8, 0u8)
+    let rows = history_replay(history_sides([.Some(.A), .Some(.A), .Some(.A), .Some(.A), .Some(.A), .Some(.B)]), cfg, "one")
+    let before = rows[0].side
+    let groups = group_rows(rows)
+    assert rows[0].side == before
+    assert groups[0].cfg.n == 4u8
+    assert groups[0].cfg.n != 5u8
+}
+
+test "rolling sets reuse prior outcomes while keeping each factor's source window" {
+    let cfg = history_cfg(4u8, 0u8, 0u8)
+    let sides = Vec.new<Option<Side>>()
+    let ordered: [Side; 8] = [.A, .B, .A, .B, .A, .A, .B, .A]
+    for i in 0u64..8u64 { sides.push(.Some(ordered[i])) }
+    let rows = history_replay(sides, cfg, "one")
+    let groups = group_rows(rows)
+    assert groups.len() == 2u64
+    assert groups[0].kind == "set" && groups[1].kind == "set"
+    assert groups[1].pattern[0].t == 3.0
+    assert groups[1].pattern[3].t == 6.0
+    assert groups[1].set_no == .Some(2u64)
+}
+
+test "bust cooldown rows remain a separate chronological block" {
+    let cfg = history_cfg(4u8, 0u8, 2u8)
+    let sides = Vec.filled<Option<Side>>(10u64, .Some(.A))
+    let groups = group_rows(history_replay(sides, cfg, "one"))
+    assert groups.len() == 2u64
+    assert groups[0].kind == "set" && groups[0].status == "bust"
+    assert groups[1].kind == "cooldown" && groups[1].rows.len() == 2u64
+}

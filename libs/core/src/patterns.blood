@@ -1,0 +1,398 @@
+namespace betr.core
+
+pub struct DeepFormation {
+    pub length: u64
+    pub kind: str
+    pub label: str
+    pub pattern: str
+    pub abstract: str
+    pub strength: f64
+    pub projected_side: Side
+    pub reason: str
+    pub urgent: bool
+}
+
+pub struct DeepAnalysis {
+    pub formations: Vec<DeepFormation>
+    pub strongest: Option<DeepFormation>
+    pub has_strong_formation: bool
+    pub count: u64
+}
+
+pub struct PatternStat {
+    pub pattern: str
+    pub raw_examples: Vec<str>
+    pub group_size: u8
+    pub played: u64
+    pub won: u64
+    pub bust: u64
+    pub by_step: Vec<u64>
+    pub net: f64
+    pub units: f64
+    pub last_played: f64
+    pub last_session: Option<u64>
+    pub win_rate: f64
+    pub bust_rate: f64
+}
+
+pub struct PatternStats {
+    pub patterns: Vec<PatternStat>
+    pub total_sets: u64
+    pub won: u64
+    pub bust: u64
+    pub win_rate: f64
+    pub net: f64
+    pub units: f64
+}
+
+pub struct RollingHorizon {
+    pub length: u64
+    pub rolls_back: u64
+    pub weight: f64
+    pub equal_weight: f64
+    pub ready: bool
+    pub active: bool
+    pub broke_at_roll: Option<u64>
+    pub pattern: Option<str>
+    pub raw_pattern: Option<str>
+    pub factor: Option<Side>
+    pub projected_side: Option<Side>
+    pub repeat_side: Option<Side>
+    pub matches_current: Option<bool>
+    pub status: str
+    pub needed: u64
+}
+
+pub struct RollingConfirmation {
+    pub group_size: u8
+    pub current_side: Option<Side>
+    pub current_phase: NextPhase
+    pub current_step: u8
+    pub discrete_match_pct: f64
+    pub normalized_weighted: f64
+    pub equal_rolls_pct: f64
+    pub weighted_half_pct: f64
+    pub combined_pct: f64
+    pub weighted_score: f64
+    pub match_count: u64
+    pub active_count: u64
+    pub total_signals: u64
+    pub horizons: Vec<RollingHorizon>
+    pub has_clash: bool
+    pub signal_type: str
+    pub tier: Option<str>
+    pub message: str
+}
+
+fn append_side(mut out: std.bytes.Bytes, side: Side) {
+    out.push_str(if side == .A { "A" } else { "B" })
+}
+
+fn side_string(side: Side) -> str {
+    if side == .A { "A" } else { "B" }
+}
+
+fn side_text(sides: Vec<Side>) -> str {
+    let out = std.bytes.Bytes.with_capacity(sides.len())
+    for i in 0..sides.len() { append_side(mut out, sides[i]) }
+    out.to_str() ?? ""
+}
+
+fn abstract_sides(sides: Vec<Side>) -> str {
+    abstract_pattern(sides)
+}
+
+fn opposite(sides: Vec<Side>, index: u64) -> Side {
+    opp(sides[index])
+}
+
+fn round1(value: f64) -> f64 {
+    std.f64.floor(value * 10.0 + 0.5) / 10.0
+}
+
+fn round2(value: f64) -> f64 {
+    std.f64.floor(value * 100.0 + 0.5) / 100.0
+}
+
+fn make_formation(length: u64, kind: str, label: str, sides: Vec<Side>, strength: f64, projected: Side, reason: str, urgent: bool) -> DeepFormation {
+    DeepFormation {
+        length: length
+        kind: kind.clone()
+        label: label.clone()
+        pattern: side_text(sides)
+        abstract: abstract_sides(sides)
+        strength: strength
+        projected_side: projected
+        reason: reason.clone()
+        urgent: urgent
+    }
+}
+
+pub fn analyze_deep_patterns(rows: Vec<Row>) -> DeepAnalysis {
+    let sides = Vec.new<Side>()
+    for i in 0..rows.len() {
+        if rows[i].side is .Some(side) { sides.push(side) }
+    }
+    let out = Vec.new<DeepFormation>()
+    if sides.len() < 8u64 { return DeepAnalysis { formations: out, strongest: .None, has_strong_formation: false, count: sides.len() } }
+    for length in 8u64..=16u64 {
+        if sides.len() < length { continue }
+        let window = sides.slice(sides.len() - length, sides.len())
+        let all_a = true
+        let all_b = true
+        for i in 0..window.len() {
+            if window[i] != .A { all_a = false }
+            if window[i] != .B { all_b = false }
+        }
+        if all_a || all_b {
+            let streak_side: Side = if all_a { .A } else { .B }
+            let projected = opp(streak_side)
+            let strength = 95.0 + std.f64.min(5.0, (length - 8u64).to_f64())
+            let label = "${length}-Roll Streak on ${side_string(streak_side)}"
+            let reason = "Streak of ${length} ${side_string(streak_side)}s: projects ${side_string(projected)}."
+            out.push(make_formation(length, "streak", label, window, strength, projected, reason, length >= 10u64))
+        }
+        let chop = for i in 1u64..length {
+            if window[i] == window[i - 1u64] { break false }
+        } else { true }
+        if chop {
+            let projected = opposite(window, length - 1u64)
+            let strength = 90.0 + std.f64.min(10.0, (length - 8u64).to_f64())
+            let label = "${length}-Roll Alternating (Chop)"
+            let reason = "Chop ${length} rolls: projects ${side_string(projected)}."
+            out.push(make_formation(length, "chop", label, window, strength, projected, reason, length >= 10u64))
+        }
+        if length % 2u64 == 0u64 {
+            let double_chop = for i in 0..length {
+                let expected = if (i / 2u64) % 2u64 == 0u64 { window[0] } else { opp(window[0]) }
+                if window[i] != expected { break false }
+            } else { true }
+            if double_chop {
+                let projected = if (length / 2u64) % 2u64 == 0u64 { window[0] } else { opp(window[0]) }
+                let strength = 85.0 + std.f64.min(10.0, (length - 8u64).to_f64())
+                let label = "${length}-Roll 2-2 Periodic Pattern"
+                let reason = "2-2 double chop (${length} rolls): projects ${side_string(projected)}."
+                out.push(make_formation(length, "periodic", label, window, strength, projected, reason, false))
+            }
+        }
+        if sides.len() >= length + 5u64 {
+            let past = 0u64
+            let next_a = 0u64
+            let next_b = 0u64
+            for start in 0..(sides.len() - length) {
+                let same = for j in 0..length {
+                    if sides[start + j] != window[j] { break false }
+                } else { true }
+                if same {
+                    past += 1u64
+                    if sides[start + length] == .A { next_a += 1u64 } else { next_b += 1u64 }
+                }
+            }
+            if past >= 2u64 {
+                let followed = next_a + next_b
+                let pct_a = if followed > 0u64 { next_a.to_f64() / followed.to_f64() } else { 0.0 }
+                let pct_b = if followed > 0u64 { next_b.to_f64() / followed.to_f64() } else { 0.0 }
+                let dominant = std.f64.max(pct_a, pct_b)
+                if dominant >= 0.75 {
+                    let projected: Side = if pct_a >= pct_b { .A } else { .B }
+                    let strength = std.f64.floor(dominant * 100.0 + 0.5)
+                    let label = "Exact ${length}-Roll Historical Match (${past}x)"
+                    let reason = "History (${past}x): ${strength}% followed by ${side_string(projected)}."
+                    out.push(make_formation(length, "recurrence", label, window, strength, projected, reason, past >= 3u64 && dominant >= 0.8))
+                }
+            }
+        }
+    }
+    out.sort_by { a, b =>
+        if a.strength > b.strength { .Less } else if a.strength < b.strength { .Greater } else if a.length > b.length { .Less } else if a.length < b.length { .Greater } else { .Equal }
+    }
+    let strongest: Option<DeepFormation> = if out.len() > 0u64 { .Some(out[0].clone()) } else { .None }
+    let has_strong = if strongest is .Some(f) { f.strength >= 80.0 } else { false }
+    DeepAnalysis { formations: out, strongest: strongest, has_strong_formation: has_strong, count: sides.len() }
+}
+
+fn horizon_status(active: bool, matches: Option<bool>) -> str {
+    if !active { "inactive" } else if matches is .Some(true) { "confirm" } else if matches is .Some(false) { "opposite" } else { "neutral" }
+}
+
+pub fn analyze_rolling_confirmation(rows: Vec<Row>, current_next: Advice, cur_cfg: Config) -> RollingConfirmation {
+    let sides = Vec.new<Side>()
+    for i in 0..rows.len() {
+        if rows[i].side is .Some(side) { sides.push(side) }
+    }
+    let n = if cur_cfg.n >= 4u8 { cur_cfg.n } else if current_next.raw.len() >= 4u64 { current_next.raw.len().to_u8() } else { 6u8 }
+    let is_betting = current_next.phase == .Bet || current_next.phase == .Continue
+    let current_side: Option<Side> = if is_betting { current_next.side } else { .None }
+    let total = (n - 2u8).to_u64()
+    let tier_sum = (total * (total + 1u64)).to_f64() / 2.0
+    let equal_share = 50.0 / total.to_f64()
+    let horizons = Vec.with_capacity<RollingHorizon>(total)
+    let ready_weight: f64 = 0.0
+    let weighted_raw: f64 = 0.0
+    let matches: u64 = 0u64
+    let active_count: u64 = 0u64
+    for offset in 0u64..total {
+        let rank = total - offset
+        let length = n.to_u64() + 2u64 + rank
+        let prior = length - 1u64
+        let weight = round2(50.0 * rank.to_f64() / tier_sum)
+        if sides.len() < prior {
+            horizons.push(RollingHorizon { length: length, rolls_back: prior, weight: weight, equal_weight: equal_share, ready: false, active: false, broke_at_roll: .None, pattern: .None, raw_pattern: .None, factor: .None, projected_side: .None, repeat_side: .None, matches_current: .None, status: "collecting", needed: prior - sides.len() })
+            continue
+        }
+        ready_weight += weight
+        let window = sides.slice(sides.len() - prior, sides.len())
+        let pattern = window.slice(0u64, n.to_u64())
+        let factor = window[n.to_u64()]
+        let active = true
+        let broke = Option<u64>.None
+        for step in 0u64..rank {
+            let actual = window[n.to_u64() + 1u64 + step]
+            if actual == continuation_side(pattern, factor, step) {
+                active = false
+                broke = .Some(n.to_u64() + 2u64 + step)
+                break
+            }
+        }
+        let projected = continuation_side(pattern, factor, rank)
+        let matches_current: Option<bool> = if active && current_side is .Some(side) { .Some(projected == side) } else { .None }
+        let status = horizon_status(active, matches_current)
+        let raw = side_text(pattern)
+        if active { active_count += 1u64 }
+        if active && matches_current is .Some(true) { weighted_raw += weight; matches += 1u64 }
+        horizons.push(RollingHorizon {
+            length: length
+            rolls_back: prior
+            weight: weight
+            equal_weight: equal_share
+            ready: true
+            active: active
+            broke_at_roll: broke
+            pattern: .Some(abstract_sides(pattern))
+            raw_pattern: .Some(raw)
+            factor: .Some(factor)
+            projected_side: .Some(projected)
+            repeat_side: .Some(opp(projected))
+            matches_current: matches_current
+            status: status
+            needed: 0u64
+        })
+    }
+    let weighted_score = round1(weighted_raw)
+    let normalized_weighted = if ready_weight > 0.0 { std.f64.floor(weighted_raw / ready_weight * 100.0 + 0.5) } else { 0.0 }
+    let discrete = std.f64.floor(matches.to_f64() / total.to_f64() * 100.0 + 0.5)
+    let equal = round1(matches.to_f64() / total.to_f64() * 50.0)
+    let combined = std.f64.min(100.0, round1(matches.to_f64() / total.to_f64() * 50.0 + weighted_raw))
+    let opposite_count = 0u64
+    for i in 0..horizons.len() { if horizons[i].status == "opposite" { opposite_count += 1u64 } }
+    let clash_threshold = if (total + 1u64) / 2u64 > 2u64 { (total + 1u64) / 2u64 } else { 2u64 }
+    let clash = current_side is .Some(_) && opposite_count >= clash_threshold
+    let signal = "neutral"
+    let tier: Option<str> = .None
+    let message = ""
+    if current_side is .None {
+        signal = "waiting"
+        message = "Waiting for active bet."
+    } else if clash {
+        signal = "clash"
+        tier = .Some("CLASH")
+        message = "${combined}% match: Active patterns project opposite (${side_string(opp(current_side.unwrap_or(.A)))})."
+    } else if combined >= 90.0 {
+        signal = "strong_confirm"
+        tier = .Some("HIGH")
+        message = "${combined}% HIGH: All extended patterns active & matching ${side_string(current_side.unwrap_or(.A))}."
+    } else if combined >= 60.0 {
+        signal = "moderate_confirm"
+        tier = .Some("MED-HIGH")
+        message = "${combined}%: Strong active pattern depth for ${side_string(current_side.unwrap_or(.A))}."
+    } else if combined >= 35.0 {
+        signal = "split"
+        tier = .Some("MED")
+        message = "${combined}%: Moderate active pattern depth for ${side_string(current_side.unwrap_or(.A))}."
+    } else if combined > 0.0 {
+        tier = .Some("LOW")
+        message = "${combined}%: Shallow active pattern depth for ${side_string(current_side.unwrap_or(.A))}."
+    } else {
+        tier = .Some("BASE")
+        message = "0%: No active extended pattern behind ${side_string(current_side.unwrap_or(.A))}."
+    }
+    RollingConfirmation { group_size: n, current_side: current_side, current_phase: current_next.phase, current_step: current_next.step, discrete_match_pct: discrete, normalized_weighted: normalized_weighted, equal_rolls_pct: equal, weighted_half_pct: weighted_score, combined_pct: combined, weighted_score: weighted_score, match_count: matches, active_count: active_count, total_signals: total, horizons: horizons, has_clash: clash, signal_type: signal, tier: tier, message: message }
+}
+
+pub fn pattern_stats(rows: Vec<Row>) -> PatternStats {
+    let counts = Map.new<str, u64>()
+    let won_counts = Map.new<str, u64>()
+    let bust_counts = Map.new<str, u64>()
+    let nets = Map.new<str, f64>()
+    let unit_sums = Map.new<str, f64>()
+    let sizes = Map.new<str, u8>()
+    let times = Map.new<str, f64>()
+    let sessions = Map.new<str, Option<u64>>()
+    let examples = Map.new<str, Vec<str>>()
+    let total: u64 = 0u64
+    let won_total: u64 = 0u64
+    let bust_total: u64 = 0u64
+    let net_total: f64 = 0.0
+    let units_total: f64 = 0.0
+    for i in 0..rows.len() {
+        let row = rows[i]
+        let end = row.set_end
+        if end is .None || row.continued { continue }
+        let is_win = end == .Some(.Won)
+        if !is_win && end != .Some(.Bust) { continue }
+        total += 1u64
+        if is_win { won_total += 1u64 } else { bust_total += 1u64 }
+        net_total += row.pnl
+        units_total += row.units
+        let key = if row.pattern is .Some(pattern) { pattern.clone() } else { "UNKNOWN" }
+        let current = counts.lookup(key).unwrap_or(0u64) + 1u64
+        counts.insert(key.clone(), current)
+        if is_win { won_counts.insert(key.clone(), won_counts.lookup(key).unwrap_or(0u64) + 1u64) } else { bust_counts.insert(key.clone(), bust_counts.lookup(key).unwrap_or(0u64) + 1u64) }
+        nets.insert(key.clone(), nets.lookup(key).unwrap_or(0.0) + row.pnl)
+        unit_sums.insert(key.clone(), unit_sums.lookup(key).unwrap_or(0.0) + row.units)
+        let size = if row.set_cfg is .Some(cfg) { cfg.n } else if row.cfg.n > 0u8 { row.cfg.n } else if row.raw_pattern is .Some(raw) { raw.len().to_u8() } else { 5u8 }
+        sizes.insert(key.clone(), size)
+        if row.t > times.lookup(key).unwrap_or(0.0) { times.insert(key.clone(), row.t) }
+        sessions.insert(key.clone(), row.session_no)
+        if row.raw_pattern is .Some(raw) {
+            let raw_key = side_text(raw)
+            let found = examples.lookup(key).unwrap_or([])
+            if !found.contains(raw_key) {
+                let updated = found
+                updated.push(raw_key)
+                examples.insert(key.clone(), updated)
+            }
+        }
+    }
+    let patterns = Vec.new<PatternStat>()
+    let keys = counts.keys_view()
+    for ki in 0..keys.len() {
+        let key = keys[ki].clone()
+        let played = counts.lookup(key).unwrap_or(0u64)
+        let won = won_counts.lookup(key).unwrap_or(0u64)
+        let bust = bust_counts.lookup(key).unwrap_or(0u64)
+        let max_step = 5u64
+        for i in 0..rows.len() {
+            let row = rows[i]
+            if row.pattern == .Some(key.clone()) && row.set_end == .Some(.Won) && !row.continued {
+                let step = row.set_step.unwrap_or(0u8).to_u64()
+                if step > max_step { max_step = step }
+            }
+        }
+        let by_step = Vec.filled<u64>(max_step + 1u64, 0u64)
+        if won > 0u64 {
+            for i in 0..rows.len() {
+                let row = rows[i]
+                if row.pattern == .Some(key.clone()) && row.set_end == .Some(.Won) && !row.continued {
+                    let step = row.set_step.unwrap_or(0u8).to_u64()
+                    by_step[step] += 1u64
+                }
+            }
+        }
+        let raw_examples = examples.lookup(key).unwrap_or([])
+        let net = nets.lookup(key).unwrap_or(0.0)
+        patterns.push(PatternStat { pattern: key.clone(), raw_examples: raw_examples, group_size: sizes.lookup(key).unwrap_or(5u8), played: played, won: won, bust: bust, by_step: by_step, net: round2(net), units: round1(unit_sums.lookup(key).unwrap_or(0.0)), last_played: times.lookup(key).unwrap_or(0.0), last_session: sessions.lookup(key).unwrap_or(.None), win_rate: round1(won.to_f64() / played.to_f64() * 100.0), bust_rate: round1(bust.to_f64() / played.to_f64() * 100.0) })
+    }
+    patterns.sort_by { a, b => if a.played > b.played { .Less } else if a.played < b.played { .Greater } else if a.net > b.net { .Less } else if a.net < b.net { .Greater } else { .Equal } }
+    PatternStats { patterns: patterns, total_sets: total, won: won_total, bust: bust_total, win_rate: if total > 0u64 { round1(won_total.to_f64() / total.to_f64() * 100.0) } else { 0.0 }, net: round2(net_total), units: round1(units_total) }
+}
